@@ -2,7 +2,7 @@
 
 **MCP servers across substrates**
 
-MCPSubstrates is a production-ready hosting platform for Model Context Protocol (MCP) servers. Built by [UncleTallest](https://github.com/UncleTallest), it provides secure OAuth-based access to tools like Aperture (filesystem access) and future integrations for Claude and other AI assistants.
+MCPSubstrates is a production-ready hosting platform for Model Context Protocol (MCP) servers. Built by [UncleTallest](https://github.com/UncleTallest), it provides secure OAuth-based access to tools like Argus (filesystem access) and future integrations for Claude and other AI assistants.
 
 ## Platform URL
 
@@ -10,7 +10,7 @@ MCPSubstrates is a production-ready hosting platform for Model Context Protocol 
 
 ## Hosted Servers
 
-- **Aperture** - Secure filesystem access for Claude
+- **Argus** - Secure filesystem access for Claude
 
 ## Features
 
@@ -30,7 +30,7 @@ Claude.ai
   ↓ [OAuth authenticated]
 MCPSubstrates Proxy
   ↓ [Routes tool call based on prefix]
-  ↓ [e.g., "aperture_list_files" → Aperture server]
+  ↓ [e.g., "argus_list_files" → Argus server]
 Individual MCP Server
   ↓ [Executes operation]
   ↓ [Returns result]
@@ -51,6 +51,7 @@ MCPSubstrates offers free hosting for new MCP servers:
 - MIT or similar open license
 
 Contact: [ohmytallest@gmail.com](mailto:ohmytallest@gmail.com)
+We reserve the right to not serve an MCP service if it violates our rules. (we need to make rules)
 
 ## Local Development
 
@@ -110,6 +111,10 @@ MIT License - see [LICENSE](LICENSE) for details
 ## Part of Continuity Bridge
 
 MCPSubstrates is part of the [Continuity Bridge](https://github.com/continuity-bridge) ecosystem - infrastructure for AI-human collaboration across discontinuous contexts.
+
+### Notes
+
+We should consider moving our idea from DigitalOcean to Scaleway.
 
 ---
 

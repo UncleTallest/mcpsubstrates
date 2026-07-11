@@ -1,0 +1,3 @@
+mcpsubstrates.uncletallest-productions.org {
+	reverse_proxy mcpsubstrates:8000
+}

@@ -1,0 +1,38 @@
+# NOTE: docker compose uses dockerfile-relative .dockerignore when
+# dockerfile is specified explicitly. This file applies to the
+# MCP-servers/ build context.
+
+**/__pycache__
+**/*.pyc
+**/.git
+**/.gitignore
+**/venv
+**/.env
+**/.env.*
+**/*.db
+**/*.db-journal
+**/*.log
+**/.nfs*
+
+# Exclude argus (disabled server)
+argus/
+
+# Iris — only need dist/ and package files, not source/tests/docs
+iris/src/
+iris/test-*
+iris/*.md
+iris/*.sh
+iris/*.html
+iris/build-output.txt
+iris/iris-setup-browser/
+iris/data/
+
+# mcpsubstrates — exclude non-runtime files
+mcpsubstrates/docs/
+mcpsubstrates/Procfile
+mcpsubstrates/LICENSE
+mcpsubstrates/README.md
+mcpsubstrates/docker-compose.yml
+mcpsubstrates/Caddyfile
+mcpsubstrates/.dockerignore
+mcpsubstrates/.env.example

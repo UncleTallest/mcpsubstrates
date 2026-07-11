@@ -1,0 +1,74 @@
+{
+  "_comment": "Backend MCP server registry. Each entry defines a server that mcpsubstrates can spawn and proxy. Use 'script' for Python servers (spawned with sys.executable) or 'command' for arbitrary executables (e.g. node). 'env' passes extra environment variables to the subprocess. 'token_policy': 'shared' = operator's .env token used for all approved users; 'user_provided' = each user supplies their own token. 'token_env_keys' lists which env vars the server needs for auth.",
+  "servers_base_path": "../",
+  "servers": [
+    {
+      "name": "forgejo",
+      "display_name": "Forgejo",
+      "description": "Gitea/Forgejo repository management (32 tools)",
+      "script": "forgejo-mcp/forgejo_mcp.py",
+      "tools_prefix": "forgejo_",
+      "token_policy": "user_provided",
+      "token_env_keys": ["GITEA_URL", "GITEA_TOKEN"],
+      "env": {
+        "GITEA_URL": "",
+        "GITEA_TOKEN": ""
+      },
+      "enabled": true
+    },
+    {
+      "name": "github",
+      "display_name": "GitHub",
+      "description": "GitHub repository management (53 tools)",
+      "script": "github-mcp/github_mcp.py",
+      "tools_prefix": "github_",
+      "token_policy": "user_provided",
+      "token_env_keys": ["GITHUB_TOKEN"],
+      "env": {
+        "GITHUB_TOKEN": ""
+      },
+      "enabled": true
+    },
+    {
+      "name": "obsidian",
+      "display_name": "Obsidian",
+      "description": "Obsidian vault access via Local REST API (12 tools)",
+      "script": "obsidian-mcp/obsidian_mcp.py",
+      "tools_prefix": "obsidian_",
+      "token_policy": "user_provided",
+      "token_env_keys": ["OBSIDIAN_REST_URL", "OBSIDIAN_API_KEY"],
+      "env": {
+        "OBSIDIAN_REST_URL": "https://127.0.0.1:27124",
+        "OBSIDIAN_API_KEY": ""
+      },
+      "enabled": true
+    },
+    {
+      "name": "iris",
+      "display_name": "Iris",
+      "description": "Google Drive write/read/manage via MCP gateway (6 tools)",
+      "command": ["node", "iris/dist/index.js"],
+      "tools_prefix": "iris_",
+      "token_policy": "user_provided",
+      "token_env_keys": ["GOOGLE_CLIENT_ID", "GOOGLE_CLIENT_SECRET", "GOOGLE_REFRESH_TOKEN"],
+      "env": {
+        "GOOGLE_CLIENT_ID": "",
+        "GOOGLE_CLIENT_SECRET": "",
+        "GOOGLE_REFRESH_TOKEN": ""
+      },
+      "enabled": true
+    },
+    {
+      "name": "argus",
+      "display_name": "Argus",
+      "description": "Secure filesystem access for Claude",
+      "script": "argus/argus.py",
+      "tools_prefix": "argus_",
+      "token_policy": "user_provided",
+      "token_env_keys": [],
+      "env": {},
+      "enabled": false,
+      "_note": "Disabled pending clean run + deploy (see argus-clean-run block)"
+    }
+  ]
+}

@@ -1,0 +1,47 @@
+services:
+  mcpsubstrates:
+    build:
+      context: ../              # MCP-servers/ — so we can COPY sibling server dirs
+      dockerfile: mcpsubstrates/Dockerfile
+    container_name: mcpsubstrates
+    restart: unless-stopped
+    volumes:
+      - mcpsubstrates-data:/data
+      # Host overrides — uncomment to overlay bundled server code:
+      # - ./servers/forgejo-mcp:/app/forgejo-mcp
+      # - ./servers/github-mcp:/app/github-mcp
+      # - ./servers/obsidian-mcp:/app/obsidian-mcp
+      # - ./servers/iris:/app/iris
+    env_file:
+      - .env
+    environment:
+      - DATABASE_URL=sqlite:////data/mcpsubstrates.db
+    expose:
+      - "8000"
+    networks:
+      - web
+
+  caddy:
+    image: caddy:2-alpine
+    container_name: caddy
+    restart: unless-stopped
+    ports:
+      - "80:80"
+      - "443:443"
+      - "443:443/udp"   # HTTP/3 (QUIC)
+    volumes:
+      - ./Caddyfile:/etc/caddy/Caddyfile:ro
+      - caddy-data:/data
+      - caddy-config:/config
+    networks:
+      - web
+    depends_on:
+      - mcpsubstrates
+
+volumes:
+  mcpsubstrates-data:   # SQLite DB persistence
+  caddy-data:           # TLS certs
+  caddy-config:         # Caddy runtime config
+
+networks:
+  web:
