@@ -46,29 +46,29 @@
     {
       "name": "iris",
       "display_name": "Iris",
-      "description": "Google Drive write/read/manage via MCP gateway (6 tools)",
+      "description": "Google Drive write/read/manage via MCP gateway (7 tools)",
       "command": ["node", "iris/dist/index.js"],
       "tools_prefix": "iris_",
       "token_policy": "user_provided",
-      "token_env_keys": ["GOOGLE_CLIENT_ID", "GOOGLE_CLIENT_SECRET", "GOOGLE_REFRESH_TOKEN"],
-      "env": {
-        "GOOGLE_CLIENT_ID": "",
-        "GOOGLE_CLIENT_SECRET": "",
-        "GOOGLE_REFRESH_TOKEN": ""
-      },
+      "token_env_keys": ["GOOGLE_REFRESH_TOKEN"],
+      "oauth_provider": "google",
+      "env": {},
       "enabled": true
     },
     {
       "name": "argus",
       "display_name": "Argus",
-      "description": "Secure filesystem access for Claude",
-      "script": "argus/argus.py",
+      "description": "Secure filesystem access to Substrate and sibling datasets via tailnet",
+      "backend_type": "remote",
+      "url": "http://100.126.134.91:8600",
       "tools_prefix": "argus_",
-      "token_policy": "user_provided",
+      "token_policy": "shared",
       "token_env_keys": [],
+      "auto_enable": false,
+      "restricted": true,
       "env": {},
-      "enabled": false,
-      "_note": "Disabled pending clean run + deploy (see argus-clean-run block)"
+      "enabled": true,
+      "_note": "Remote backend on Hephaestus (tailnet). Restricted to tailnet members only. Enable per-user via dashboard."
     }
   ]
 }

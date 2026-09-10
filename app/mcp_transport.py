@@ -29,7 +29,7 @@ from starlette.types import ASGIApp, Receive, Scope, Send
 
 from mcp.server.lowlevel.server import Server as MCPServer
 from mcp.server.streamable_http_manager import StreamableHTTPSessionManager
-from mcp.server.auth.routes import create_auth_routes
+from mcp.server.auth.routes import create_auth_routes, create_protected_resource_routes
 from mcp.server.auth.settings import ClientRegistrationOptions, RevocationOptions
 from mcp.server.auth.middleware.bearer_auth import (
     BearerAuthBackend,
@@ -128,7 +128,11 @@ def _build_mcp_server() -> MCPServer:
         env_overrides = None
         db_server = db.query(MCPServerModel).filter(MCPServerModel.name == server_name).first()
         if db_server and db_server.token_policy == "user_provided":
-            user_tokens = get_user_tokens(db, user, server_name)
+            # Multi-account: extract account param (e.g. Google email for iris)
+            # and use it for token lookup. Strip it from arguments before forwarding
+            # to the subprocess — the backend server doesn't know about accounts.
+            account_label = arguments.pop("account", None)
+            user_tokens = get_user_tokens(db, user, server_name, account_label=account_label)
             required_keys = [k.strip() for k in (db_server.token_env_keys or "").split(",") if k.strip()]
             missing = [k for k in required_keys if k not in user_tokens]
             if missing:
@@ -240,28 +244,29 @@ class MCPEndpoint:
         await _session_manager.handle_request(scope, receive, send)
 
 
-def create_mcp_app() -> Starlette:
-    """
-    Create a Starlette sub-application serving MCP Streamable HTTP transport
-    with MCP-spec-compliant OAuth.
-
-    Includes:
-      - /.well-known/oauth-authorization-server (RFC 8414 metadata)
-      - /authorize (authorization code + PKCE)
-      - /token (token exchange)
-      - /register (dynamic client registration, RFC 7591)
-      - /revoke (token revocation)
-      - / (MCP Streamable HTTP endpoint)
-
-    Mount in FastAPI:
-        app.mount("/mcp", create_mcp_app())
-    """
-    issuer_url = AnyHttpUrl(ISSUER_URL.rstrip("/") + "/mcp")
-
+def _get_provider_and_verifier():
+    """Shared provider + verifier instances."""
     provider = MCPSubstratesOAuthProvider()
     token_verifier = ProviderTokenVerifier(provider)
+    return provider, token_verifier
 
-    # SDK auth routes: metadata, authorize, token, register, revoke
+
+def get_root_auth_routes() -> list[Route]:
+    """
+    Auth routes that MUST be mounted at the domain root level:
+      - /.well-known/oauth-authorization-server (RFC 8414 metadata)
+      - /.well-known/oauth-protected-resource/mcp (RFC 9728 resource metadata)
+      - /authorize, /token, /register, /revoke
+
+    Claude's connector discovers these at the root, not under /mcp.
+    Call from main.py: for route in get_root_auth_routes(): app.routes.append(route)
+    """
+    issuer_url = AnyHttpUrl(ISSUER_URL)
+    resource_url = AnyHttpUrl(ISSUER_URL.rstrip("/") + "/mcp")
+
+    provider, _ = _get_provider_and_verifier()
+
+    # RFC 8414 auth server metadata + OAuth endpoints
     auth_routes = create_auth_routes(
         provider=provider,
         issuer_url=issuer_url,
@@ -274,11 +279,37 @@ def create_mcp_app() -> Starlette:
         revocation_options=RevocationOptions(enabled=True),
     )
 
+    # RFC 9728 protected resource metadata (tells client which auth server to use)
+    resource_routes = create_protected_resource_routes(
+        resource_url=resource_url,
+        authorization_servers=[issuer_url],
+        scopes_supported=["mcp:tools", "mcp:read"],
+        resource_name="MCPSubstrates",
+        resource_documentation=AnyHttpUrl(ISSUER_URL.rstrip("/") + "/dashboard"),
+    )
+
+    return auth_routes + resource_routes
+
+
+def create_mcp_app() -> Starlette:
+    """
+    Create a Starlette sub-application serving the MCP Streamable HTTP endpoint.
+
+    Auth routes are NOT included here — they must be mounted at domain root
+    via get_root_auth_routes(). This app only handles the MCP protocol at "/".
+
+    Mount in FastAPI:
+        app.mount("/mcp", create_mcp_app())
+        for route in get_root_auth_routes():
+            app.routes.insert(0, route)
+    """
+    _, token_verifier = _get_provider_and_verifier()
+
     # MCP endpoint route
     mcp_route = Route("/", endpoint=MCPEndpoint(), methods=["GET", "POST", "DELETE"])
 
     starlette_app = Starlette(
-        routes=auth_routes + [mcp_route],
+        routes=[mcp_route],
         middleware=[
             # SDK bearer auth — validates access tokens, populates scope["user"]
             Middleware(AuthenticationMiddleware, backend=BearerAuthBackend(token_verifier)),

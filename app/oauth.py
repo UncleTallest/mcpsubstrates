@@ -81,16 +81,13 @@ async def token(
     if client_id != OAUTH_CLIENT_ID or client_secret != OAUTH_CLIENT_SECRET:
         raise HTTPException(status_code=401, detail="Invalid client credentials")
     
-    # TODO: Validate authorization code
-    # For MVP, accept any code
-    
-    # Create or get user (for MVP, use dummy user)
-    user = db.query(User).filter(User.email == "demo@mcpsubstrates.com").first()
-    if not user:
-        user = User(email="demo@mcpsubstrates.com")
-        db.add(user)
-        db.commit()
-        db.refresh(user)
+    # Legacy endpoint — the primary auth flow now goes through /authorize (root)
+    # and the login page. This path should no longer be reached in normal operation.
+    # Reject rather than silently create a shared demo account.
+    raise HTTPException(
+        status_code=400,
+        detail="This OAuth endpoint is deprecated. Please reconnect via the main connector flow.",
+    )
     
     # Generate access token
     access_token = secrets.token_urlsafe(32)

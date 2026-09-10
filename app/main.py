@@ -9,21 +9,52 @@ from fastapi import FastAPI, Request, HTTPException, Depends, Header
 from fastapi.responses import JSONResponse, HTMLResponse
 from fastapi.middleware.cors import CORSMiddleware
 from sqlalchemy.orm import Session
+from datetime import datetime
 import os
 import logging
 
-from .database import get_db, init_db, MCPServer, UserServerToken
-from .oauth import router as oauth_router, validate_token
+from .database import get_db, init_db, MCPServer, UserServerToken, AccessRequest
+from .oauth import router as oauth_router, validate_token as _legacy_validate_token
+from .oauth_provider import MCPSubstratesOAuthProvider
 from .registry import (
     load_servers, get_manager, get_enabled_server_names,
     enable_server_for_user, disable_server_for_user,
-    set_user_token, delete_user_tokens, get_user_tokens, get_server_info,
+    set_user_token, delete_user_tokens, get_user_tokens, get_user_accounts,
+    get_server_info, get_server_extra,
 )
-from .mcp_transport import create_mcp_app, start_mcp_transport, stop_mcp_transport
+from .mcp_transport import create_mcp_app, get_root_auth_routes, start_mcp_transport, stop_mcp_transport
+from .google_oauth import router as google_oauth_router
+from .login import router as login_router
 
 # Configure logging
 logging.basicConfig(level=logging.INFO)
 logger = logging.getLogger(__name__)
+
+# Shared OAuth provider instance for token validation
+_oauth_provider = MCPSubstratesOAuthProvider()
+
+
+async def validate_token_unified(authorization: str, db) -> "User | None":
+    """Validate a bearer token against both new SDK tokens and legacy tokens."""
+    if not authorization:
+        return None
+
+    # Try new SDK tokens first
+    token_str = authorization.replace("Bearer ", "") if authorization.startswith("Bearer ") else authorization
+    access_token = await _oauth_provider.load_access_token(token_str)
+
+    if access_token and access_token.subject:
+        from .database import User
+        try:
+            user_id = int(access_token.subject)
+            user = db.query(User).filter(User.id == user_id).first()
+            if user:
+                return user
+        except (ValueError, TypeError):
+            pass
+
+    # Fallback: legacy tokens
+    return _legacy_validate_token(authorization, db)
 
 # ---------------------------------------------------------------------------
 # Dashboard HTML (single-page, self-contained)
@@ -86,6 +117,25 @@ DASHBOARD_HTML = """<!DOCTYPE html>
   .msg.ok { background: rgba(76,175,125,.1); color: var(--green); }
   .msg.err { background: rgba(224,85,85,.1); color: var(--red); }
   .empty { color: var(--muted); text-align: center; padding: 2rem; }
+  .admin-panel { margin-top: 2rem; }
+  .admin-panel h2 { font-size: 1rem; margin-bottom: .75rem; display: flex; align-items: center; gap: .5rem; }
+  .badge-count { background: var(--red); color: #fff; font-size: .7rem; padding: .1rem .45rem;
+    border-radius: 10px; font-weight: 700; }
+  .req-card { background: var(--card); border: 1px solid var(--border); border-radius: 8px;
+    padding: .75rem 1rem; margin-bottom: .5rem; display: flex; align-items: flex-start; gap: 1rem; }
+  .req-info { flex: 1; }
+  .req-email { font-weight: 600; font-size: .9rem; }
+  .req-msg { color: var(--muted); font-size: .78rem; margin-top: .2rem; }
+  .req-date { color: var(--muted); font-size: .72rem; margin-top: .2rem; }
+  .req-actions { display: flex; gap: .4rem; flex-shrink: 0; }
+  .btn-approve { background: var(--green); color: #fff; border: none; padding: .3rem .7rem;
+    border-radius: 4px; cursor: pointer; font-size: .78rem; font-weight: 600; }
+  .btn-reject { background: var(--red); color: #fff; border: none; padding: .3rem .7rem;
+    border-radius: 4px; cursor: pointer; font-size: .78rem; font-weight: 600; }
+  .req-status { font-size: .72rem; padding: .15rem .45rem; border-radius: 10px; font-weight: 600; }
+  .req-status.approved { background: rgba(76,175,125,.15); color: var(--green); }
+  .req-status.rejected { background: rgba(224,85,85,.15); color: var(--red); }
+  .req-status.pending { background: rgba(224,154,85,.15); color: var(--orange); }
 </style>
 </head>
 <body>
@@ -97,6 +147,7 @@ DASHBOARD_HTML = """<!DOCTYPE html>
   <button id="login-btn" onclick="login()">Login</button>
   <span id="conn-status" class="status"></span>
   <span id="token-display" style="font-size:.75rem;color:var(--muted);margin-left:auto;display:none">
+    <span id="admin-badge" style="display:none;background:var(--accent);color:#fff;font-size:.65rem;font-weight:700;padding:.15rem .5rem;border-radius:10px;margin-right:.5rem;letter-spacing:.04em">ADMIN</span>
     Token: <code id="token-preview"></code>
     <button onclick="copyToken()" style="background:var(--border);color:var(--text);border:none;padding:.2rem .4rem;border-radius:3px;cursor:pointer;font-size:.7rem;margin-left:.25rem">Copy</button>
     <button onclick="logout()" style="background:var(--red);color:#fff;border:none;padding:.2rem .4rem;border-radius:3px;cursor:pointer;font-size:.7rem;margin-left:.25rem">Logout</button>
@@ -107,11 +158,16 @@ DASHBOARD_HTML = """<!DOCTYPE html>
   <div class="empty">Click Login to authenticate and manage your servers.</div>
 </div>
 
+<div id="admin-panel" class="admin-panel" style="display:none">
+  <h2>&#9881; Admin Panel &mdash; Access Requests <span id="pending-badge" class="badge-count" style="display:none"></span></h2>
+  <div id="requests-container"><div class="empty">No access requests yet. When someone outside the allowlist tries to register, their request will appear here.</div></div>
+</div>
+
 <div id="flash" class="msg" style="display:none"></div>
 
 <script>
 const BASE = window.location.origin;
-const MCP_BASE = BASE + '/mcp';
+const MCP_BASE = BASE;  // OAuth endpoints are at domain root
 const DASHBOARD_CLIENT_ID = 'mcpsubstrates-dashboard';
 const REDIRECT_URI = BASE + '/dashboard';
 let TOKEN = '';
@@ -253,13 +309,20 @@ async function api(method, path, body) {
 async function loadServers() {
   if (!TOKEN) return;
   try {
-    const data = await api('GET', '/servers');
+    const [serversData, meData] = await Promise.all([
+      api('GET', '/servers'),
+      api('GET', '/me'),
+    ]);
     document.getElementById('conn-status').textContent = 'Connected';
     document.getElementById('conn-status').className = 'status ok';
     document.getElementById('login-btn').style.display = 'none';
     document.getElementById('token-display').style.display = '';
     document.getElementById('token-preview').textContent = TOKEN.substring(0, 12) + '...';
-    renderServers(data.servers);
+    // Show admin badge in top bar if user is admin
+    const adminBadge = document.getElementById('admin-badge');
+    if (adminBadge) adminBadge.style.display = meData.is_admin ? '' : 'none';
+    renderServers(serversData.servers);
+    if (meData.is_admin) loadAdminPanel();
   } catch (e) {
     document.getElementById('conn-status').textContent = 'Error: ' + e.message;
     document.getElementById('conn-status').className = 'status';
@@ -267,9 +330,71 @@ async function loadServers() {
   }
 }
 
+async function loadAdminPanel() {
+  try {
+    const data = await api('GET', '/admin/requests');
+    const panel = document.getElementById('admin-panel');
+    panel.style.display = '';
+    const pending = data.requests.filter(r => r.status === 'pending');
+    const badge = document.getElementById('pending-badge');
+    if (pending.length > 0) {
+      badge.textContent = pending.length;
+      badge.style.display = '';
+    } else {
+      badge.style.display = 'none';
+    }
+    const c = document.getElementById('requests-container');
+    if (!data.requests.length) {
+      c.innerHTML = '<div class="empty">No access requests yet.</div>';
+      return;
+    }
+    c.innerHTML = data.requests.map(r => {
+      const date = r.created_at ? new Date(r.created_at).toLocaleDateString() : '';
+      const actions = r.status === 'pending'
+        ? '<div class="req-actions">' +
+            '<button class="btn-approve" onclick="approveRequest(' + r.id + ')">Approve</button>' +
+            '<button class="btn-reject" onclick="rejectRequest(' + r.id + ')">Reject</button>' +
+          '</div>'
+        : '<span class="req-status ' + r.status + '">' + r.status + '</span>';
+      return '<div class="req-card">' +
+        '<div class="req-info">' +
+          '<div class="req-email">' + r.email + '</div>' +
+          (r.message ? '<div class="req-msg">' + r.message + '</div>' : '') +
+          '<div class="req-date">' + date + '</div>' +
+        '</div>' +
+        actions +
+        '</div>';
+    }).join('');
+  } catch (e) {
+    // Not admin or error — hide panel silently
+  }
+}
+
+async function approveRequest(id) {
+  try {
+    const data = await api('POST', '/admin/requests/' + id + '/approve');
+    flash(data.email + ' approved', true);
+    loadAdminPanel();
+  } catch (e) { flash(e.message, false); }
+}
+
+async function rejectRequest(id) {
+  if (!confirm('Reject this request?')) return;
+  try {
+    const data = await api('POST', '/admin/requests/' + id + '/reject');
+    flash(data.email + ' rejected', true);
+    loadAdminPanel();
+  } catch (e) { flash(e.message, false); }
+}
+
 function renderServers(servers) {
   const c = document.getElementById('servers-container');
   if (!servers.length) { c.innerHTML = '<div class="empty">No servers available.</div>'; return; }
+  // Sort: enabled first, then alphabetical within each group
+  servers.sort((a, b) => {
+    if (a.enabled !== b.enabled) return a.enabled ? -1 : 1;
+    return a.display_name.localeCompare(b.display_name);
+  });
   c.innerHTML = servers.map(s => {
     const policyBadge = s.token_policy === 'user_provided'
       ? '<span class="badge user">user-provided</span>'
@@ -289,11 +414,45 @@ function renderServers(servers) {
       }).join('');
       tokenSection = '<div class="token-section">' + rows + '</div>';
     }
+    // OAuth connect button for servers with oauth_provider
+    if (s.oauth_provider === 'google') {
+      const accounts = s.connected_accounts || [];
+      let accountsHtml = '';
+      if (accounts.length > 0) {
+        accountsHtml = '<div style="margin-bottom:.5rem">' +
+          accounts.map((a, i) =>
+            '<div style="display:flex;align-items:center;gap:.5rem;margin-bottom:.25rem">' +
+              '<span style="color:var(--green);font-size:.8rem">\\u2713</span>' +
+              '<span style="font-size:.8rem;font-family:monospace;color:var(--text)">' + a + '</span>' +
+              (i === 0 ? '<span style="font-size:.65rem;background:var(--accent-dim);color:#fff;padding:.1rem .35rem;border-radius:8px;font-weight:600">default</span>' : '') +
+              '<button class="set-btn" style="background:var(--red);font-size:.7rem;padding:.15rem .4rem" ' +
+                'onclick="disconnectAccount(\\'' + s.name + '\\',\\'' + a + '\\')">Disconnect</button>' +
+            '</div>'
+          ).join('') +
+          '</div>';
+      }
+      const addBtn = '<button class="set-btn" style="background:#4285f4;padding:.35rem .8rem;font-size:.8rem" ' +
+        'onclick="connectGoogle(\\'' + s.name + '\\')">' +
+        (accounts.length > 0 ? '+ Add another Google account' : '\\uD83D\\uDD11 Connect Google Drive') +
+        '</button>';
+      tokenSection = '<div class="token-section">' + accountsHtml + addBtn + '</div>' + tokenSection;
+    }
+    // Disabled servers: collapsed card (just header + toggle, no details)
+    if (!s.enabled) {
+      return '<div class="server-card" style="opacity:.55">' +
+        '<div class="server-header" style="margin-bottom:0">' +
+          '<div><span class="server-name">' + s.display_name + '</span> ' + policyBadge +
+          ' <span class="tools-count">' + s.tools_count + ' tools</span></div>' +
+          '<label class="toggle"><input type="checkbox" ' +
+            'onchange="toggleServer(\\'' + s.name + '\\', this.checked)"><span class="slider"></span></label>' +
+        '</div>' +
+        '</div>';
+    }
     return '<div class="server-card">' +
       '<div class="server-header">' +
         '<div><span class="server-name">' + s.display_name + '</span> ' + policyBadge +
         ' <span class="tools-count">' + s.tools_count + ' tools</span></div>' +
-        '<label class="toggle"><input type="checkbox" ' + (s.enabled ? 'checked' : '') +
+        '<label class="toggle"><input type="checkbox" checked' +
           ' onchange="toggleServer(\\'' + s.name + '\\', this.checked)"><span class="slider"></span></label>' +
       '</div>' +
       '<div class="server-desc">' + (s.description || '') + '</div>' +
@@ -306,6 +465,21 @@ async function toggleServer(name, on) {
   try {
     await api('POST', '/servers/' + name + '/' + (on ? 'enable' : 'disable'));
     flash(name + ' ' + (on ? 'enabled' : 'disabled'), true);
+  } catch (e) { flash(e.message, false); }
+}
+
+function connectGoogle(serverName) {
+  if (!TOKEN) { flash('Please log in first', false); return; }
+  // Redirect to the Google OAuth start endpoint, passing our bearer token as a query param
+  window.location.href = BASE + '/servers/' + serverName + '/oauth/start?token=' + encodeURIComponent(TOKEN);
+}
+
+async function disconnectAccount(server, account) {
+  if (!confirm('Disconnect ' + account + ' from ' + server + '?')) return;
+  try {
+    await api('DELETE', '/servers/' + server + '/token?account=' + encodeURIComponent(account));
+    flash(account + ' disconnected', true);
+    loadServers();
   } catch (e) { flash(e.message, false); }
 }
 
@@ -323,7 +497,19 @@ async function setToken(server, key) {
 
 // --- Auto-load on page visit ---
 (async function init() {
-  // Check for OAuth callback (code in URL)
+  // Check for Google OAuth result flash
+  const params = new URLSearchParams(window.location.search);
+  if (params.get('oauth_success')) {
+    const email = params.get('google_email');
+    window.history.replaceState({}, '', REDIRECT_URI);
+    setTimeout(() => flash('Google Drive connected' + (email ? ': ' + email : '') + '!', true), 500);
+  }
+  if (params.get('oauth_error')) {
+    const err = params.get('oauth_error');
+    window.history.replaceState({}, '', REDIRECT_URI);
+    setTimeout(() => flash('Google OAuth error: ' + err, false), 500);
+  }
+  // Check for MCPSubstrates OAuth callback (code in URL)
   if (window.location.search.includes('code=')) {
     const ok = await handleOAuthCallback();
     if (ok) { await loadServers(); return; }
@@ -352,6 +538,12 @@ app = FastAPI(
 # Include OAuth router
 app.include_router(oauth_router)
 
+# Include Google OAuth flow (iris / Google Drive)
+app.include_router(google_oauth_router)
+
+# Login / register routes (user identity gate for OAuth authorize flow)
+app.include_router(login_router)
+
 # CORS middleware
 ALLOWED_ORIGINS = os.getenv("ALLOWED_ORIGINS", "https://claude.ai").split(",")
 app.add_middleware(
@@ -365,6 +557,31 @@ app.add_middleware(
 # Mount MCP Streamable HTTP transport at /mcp
 # Claude Desktop/Cowork connects here as a remote MCP connector
 app.mount("/mcp", create_mcp_app())
+
+# Mount OAuth + resource metadata routes at domain root
+# Claude discovers these via /.well-known/* (RFC 8414, RFC 9728)
+for route in get_root_auth_routes():
+    app.routes.insert(0, route)
+
+
+# --- Middleware to rewrite /mcp -> /mcp/ internally (avoids 307 redirect) ---
+# Starlette's Mount redirects /mcp to /mcp/ with a 307, but MCP clients
+# don't follow POST redirects properly. This rewrites the path in-place.
+from starlette.types import ASGIApp as _ASGIApp, Receive as _Receive, Scope as _Scope, Send as _Send
+
+
+class _RewriteMCPPath:
+    def __init__(self, app: _ASGIApp):
+        self.app = app
+
+    async def __call__(self, scope: _Scope, receive: _Receive, send: _Send) -> None:
+        if scope["type"] == "http" and scope["path"] == "/mcp":
+            scope = dict(scope)
+            scope["path"] = "/mcp/"
+        await self.app(scope, receive, send)
+
+
+app.add_middleware(_RewriteMCPPath)
 
 
 @app.on_event("startup")
@@ -386,13 +603,19 @@ async def startup_event():
     finally:
         db.close()
 
+    # Start background re-discovery loop for remote backends that may
+    # have been unreachable at startup (retries every 60s until recovered)
+    manager.start_rediscovery_loop()
+
     # Start MCP Streamable HTTP transport
     await start_mcp_transport()
 
 
 @app.on_event("shutdown")
 async def shutdown_event():
-    """Tear down MCP transport."""
+    """Tear down MCP transport and background tasks."""
+    manager = get_manager()
+    manager.stop_rediscovery_loop()
     await stop_mcp_transport()
 
 
@@ -440,7 +663,7 @@ async def list_servers(
     db: Session = Depends(get_db),
 ):
     """List available servers with tool counts, token policy, and user status."""
-    user = validate_token(authorization, db)
+    user = await validate_token_unified(authorization, db)
     manager = get_manager()
 
     # All servers in DB
@@ -461,11 +684,19 @@ async def list_servers(
             "token_policy": s.token_policy or "shared",
             "token_env_keys": [k.strip() for k in (s.token_env_keys or "").split(",") if k.strip()],
         }
+        # Include oauth_provider if configured
+        extra = get_server_extra(s.name)
+        if "oauth_provider" in extra:
+            entry["oauth_provider"] = extra["oauth_provider"]
         # For user_provided servers, indicate whether user has set tokens
         if user and s.token_policy == "user_provided":
             user_tokens = get_user_tokens(db, user, s.name)
             entry["has_tokens"] = len(user_tokens) > 0
             entry["tokens_set"] = list(user_tokens.keys())
+            # Multi-account: list connected external accounts (e.g. Google emails)
+            accounts = get_user_accounts(db, user, s.name)
+            if accounts:
+                entry["connected_accounts"] = accounts
         servers.append(entry)
 
     return {"servers": servers}
@@ -478,7 +709,7 @@ async def enable_server(
     db: Session = Depends(get_db),
 ):
     """Enable a server namespace for the authenticated user."""
-    user = validate_token(authorization, db)
+    user = await validate_token_unified(authorization, db)
     if not user:
         raise HTTPException(status_code=401, detail="Authentication required")
 
@@ -497,7 +728,7 @@ async def disable_server(
     db: Session = Depends(get_db),
 ):
     """Disable a server namespace for the authenticated user."""
-    user = validate_token(authorization, db)
+    user = await validate_token_unified(authorization, db)
     if not user:
         raise HTTPException(status_code=401, detail="Authentication required")
 
@@ -517,7 +748,7 @@ async def set_server_token(
     db: Session = Depends(get_db),
 ):
     """Set a per-user token for a user_provided server."""
-    user = validate_token(authorization, db)
+    user = await validate_token_unified(authorization, db)
     if not user:
         raise HTTPException(status_code=401, detail="Authentication required")
 
@@ -539,20 +770,102 @@ async def set_server_token(
 @app.delete("/servers/{server_name}/token")
 async def delete_server_token(
     server_name: str,
+    request: Request,
     authorization: str = Header(None),
     db: Session = Depends(get_db),
 ):
-    """Delete all per-user tokens for a server."""
-    user = validate_token(authorization, db)
+    """Delete per-user tokens for a server. Optionally scoped to one account."""
+    user = await validate_token_unified(authorization, db)
     if not user:
         raise HTTPException(status_code=401, detail="Authentication required")
 
+    # Check for account_label in query params (for per-account disconnect)
+    account_label = request.query_params.get("account", None)
+
     try:
-        delete_user_tokens(db, user, server_name)
+        delete_user_tokens(db, user, server_name, account_label=account_label)
     except ValueError as e:
         raise HTTPException(status_code=400, detail=str(e))
 
+    if account_label:
+        return {"status": "account_disconnected", "server": server_name, "account": account_label}
     return {"status": "tokens_deleted", "server": server_name}
+
+
+@app.get("/me")
+async def get_me(
+    authorization: str = Header(None),
+    db: Session = Depends(get_db),
+):
+    """Return basic info about the authenticated user (email, is_admin)."""
+    user = await validate_token_unified(authorization, db)
+    if not user:
+        raise HTTPException(status_code=401, detail="Authentication required")
+    return {"email": user.email, "is_admin": user.is_admin}
+
+
+@app.get("/admin/requests")
+async def list_access_requests(
+    authorization: str = Header(None),
+    db: Session = Depends(get_db),
+):
+    """List all access requests (admin only)."""
+    user = await validate_token_unified(authorization, db)
+    if not user or not user.is_admin:
+        raise HTTPException(status_code=403, detail="Admin access required")
+    requests = db.query(AccessRequest).order_by(AccessRequest.created_at.desc()).all()
+    return {"requests": [
+        {
+            "id": r.id,
+            "email": r.email,
+            "message": r.message,
+            "status": r.status,
+            "created_at": r.created_at.isoformat() if r.created_at else None,
+            "reviewed_at": r.reviewed_at.isoformat() if r.reviewed_at else None,
+            "reviewed_by": r.reviewed_by,
+        }
+        for r in requests
+    ]}
+
+
+@app.post("/admin/requests/{request_id}/approve")
+async def approve_access_request(
+    request_id: int,
+    authorization: str = Header(None),
+    db: Session = Depends(get_db),
+):
+    """Approve an access request (admin only). The email can now register."""
+    user = await validate_token_unified(authorization, db)
+    if not user or not user.is_admin:
+        raise HTTPException(status_code=403, detail="Admin access required")
+    req = db.query(AccessRequest).filter(AccessRequest.id == request_id).first()
+    if not req:
+        raise HTTPException(status_code=404, detail="Request not found")
+    req.status = "approved"
+    req.reviewed_at = datetime.utcnow()
+    req.reviewed_by = user.email
+    db.commit()
+    return {"status": "approved", "email": req.email}
+
+
+@app.post("/admin/requests/{request_id}/reject")
+async def reject_access_request(
+    request_id: int,
+    authorization: str = Header(None),
+    db: Session = Depends(get_db),
+):
+    """Reject an access request (admin only)."""
+    user = await validate_token_unified(authorization, db)
+    if not user or not user.is_admin:
+        raise HTTPException(status_code=403, detail="Admin access required")
+    req = db.query(AccessRequest).filter(AccessRequest.id == request_id).first()
+    if not req:
+        raise HTTPException(status_code=404, detail="Request not found")
+    req.status = "rejected"
+    req.reviewed_at = datetime.utcnow()
+    req.reviewed_by = user.email
+    db.commit()
+    return {"status": "rejected", "email": req.email}
 
 
 @app.get("/dashboard", response_class=HTMLResponse)
@@ -573,7 +886,7 @@ async def mcp_sse_endpoint(
     Routes tool calls to appropriate backend servers via subprocess.
     """
     # Validate OAuth token
-    user = validate_token(authorization, db)
+    user = await validate_token_unified(authorization, db)
     if not user:
         raise HTTPException(status_code=401, detail="Invalid or expired token")
 
@@ -636,7 +949,9 @@ async def mcp_sse_endpoint(
         env_overrides = None
         db_server = db.query(MCPServer).filter(MCPServer.name == server_name).first()
         if db_server and db_server.token_policy == "user_provided":
-            user_tokens = get_user_tokens(db, user, server_name)
+            # Multi-account: extract account param and use for token lookup
+            account_label = tool_arguments.pop("account", None)
+            user_tokens = get_user_tokens(db, user, server_name, account_label=account_label)
             required_keys = [k.strip() for k in (db_server.token_env_keys or "").split(",") if k.strip()]
             missing = [k for k in required_keys if k not in user_tokens]
             if missing:

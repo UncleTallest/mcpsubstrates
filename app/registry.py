@@ -16,13 +16,16 @@ from typing import Optional
 
 from sqlalchemy.orm import Session
 
-from .database import MCPServer, UserServer, UserServerToken, User
+from .database import MCPServer, UserServer, UserServerToken, User, encrypt_token, decrypt_token
 from .subprocess_manager import SubprocessManager, ServerConfig
 
 logger = logging.getLogger(__name__)
 
 # Singleton subprocess manager — initialized at startup
 _manager: Optional[SubprocessManager] = None
+
+# Server metadata not in DB (e.g. oauth_provider from servers.json)
+_server_extra: dict[str, dict] = {}
 
 
 def get_manager() -> SubprocessManager:
@@ -104,38 +107,73 @@ def load_servers(db: Session, config_path: Optional[str] = None) -> SubprocessMa
 
         db.commit()
 
-        # Build command: explicit "command" array (language-agnostic)
-        # or "script" shorthand (Python, spawned with sys.executable)
-        if "command" in entry:
-            raw_cmd = entry["command"]
-            # Resolve relative paths in the command against base_path
-            resolved_cmd = []
-            for i, part in enumerate(raw_cmd):
-                if i > 0 and not part.startswith("/") and not part.startswith("-"):
-                    candidate = Path(base_path) / part
-                    if candidate.exists():
-                        resolved_cmd.append(str(candidate))
+        # Store extra metadata not in DB
+        backend_type = entry.get("backend_type", "subprocess")
+        auto_enable = entry.get("auto_enable", True)
+        restricted = entry.get("restricted", False)
+
+        extra = _server_extra.get(name, {})
+        if entry.get("oauth_provider"):
+            extra["oauth_provider"] = entry["oauth_provider"]
+        if auto_enable is False:
+            extra["auto_enable"] = False
+        if restricted:
+            extra["restricted"] = True
+        if extra:
+            _server_extra[name] = extra
+
+        if backend_type == "remote":
+            # Remote backend — register with URL, no command
+            remote_url = entry.get("url", "")
+            if entry.get("enabled", True) and remote_url:
+                _manager.register(ServerConfig(
+                    name=name,
+                    display_name=entry.get("display_name", name),
+                    description=entry.get("description", ""),
+                    tools_prefix=entry.get("tools_prefix", f"{name}_"),
+                    backend_type="remote",
+                    url=remote_url,
+                    enabled=True,
+                    auto_enable=auto_enable,
+                    restricted=restricted,
+                ))
+        else:
+            # Subprocess backend — build command: explicit "command" array
+            # (language-agnostic) or "script" shorthand (Python, spawned
+            # with sys.executable)
+            if "command" in entry:
+                raw_cmd = entry["command"]
+                # Resolve relative paths in the command against base_path
+                resolved_cmd = []
+                for i, part in enumerate(raw_cmd):
+                    if i > 0 and not part.startswith("/") and not part.startswith("-"):
+                        candidate = Path(base_path) / part
+                        if candidate.exists():
+                            resolved_cmd.append(str(candidate))
+                        else:
+                            resolved_cmd.append(part)
                     else:
                         resolved_cmd.append(part)
-                else:
-                    resolved_cmd.append(part)
-            spawn_command = resolved_cmd
-        elif full_script:
-            spawn_command = [sys.executable, full_script]
-        else:
-            spawn_command = None
+                spawn_command = resolved_cmd
+            elif full_script:
+                spawn_command = [sys.executable, full_script]
+            else:
+                spawn_command = None
 
-        # Register with subprocess manager
-        if entry.get("enabled", True) and spawn_command:
-            _manager.register(ServerConfig(
-                name=name,
-                display_name=entry.get("display_name", name),
-                description=entry.get("description", ""),
-                command=spawn_command,
-                tools_prefix=entry.get("tools_prefix", f"{name}_"),
-                env=entry.get("env", {}),
-                enabled=True,
-            ))
+            # Register with subprocess manager
+            if entry.get("enabled", True) and spawn_command:
+                _manager.register(ServerConfig(
+                    name=name,
+                    display_name=entry.get("display_name", name),
+                    description=entry.get("description", ""),
+                    tools_prefix=entry.get("tools_prefix", f"{name}_"),
+                    backend_type="subprocess",
+                    command=spawn_command,
+                    env=entry.get("env", {}),
+                    enabled=True,
+                    auto_enable=auto_enable,
+                    restricted=restricted,
+                ))
 
     return _manager
 
@@ -155,9 +193,12 @@ def get_enabled_server_names(db: Session, user: User) -> list[str]:
     if servers:
         return [s.name for s in servers]
     # If user has no explicit enablements, return all enabled servers
-    # (new users get everything by default)
+    # EXCEPT restricted ones (those require explicit operator enablement)
     all_enabled = db.query(MCPServer).filter(MCPServer.enabled == True).all()
-    return [s.name for s in all_enabled]
+    return [
+        s.name for s in all_enabled
+        if _server_extra.get(s.name, {}).get("restricted") is not True
+    ]
 
 
 def enable_server_for_user(db: Session, user: User, server_name: str):
@@ -199,8 +240,14 @@ def disable_server_for_user(db: Session, user: User, server_name: str):
         db.commit()
 
 
-def set_user_token(db: Session, user: User, server_name: str, env_key: str, env_value: str):
-    """Set (upsert) a per-user token for a server."""
+def set_user_token(db: Session, user: User, server_name: str, env_key: str, env_value: str,
+                   account_label: str | None = None):
+    """Set (upsert) a per-user token for a server.
+
+    account_label: for multi-account servers (e.g. iris), identifies which
+    external account this token belongs to (e.g. Gmail address). None for
+    single-account servers.
+    """
     server = db.query(MCPServer).filter(MCPServer.name == server_name).first()
     if not server:
         raise ValueError(f"Unknown server: {server_name}")
@@ -216,45 +263,115 @@ def set_user_token(db: Session, user: User, server_name: str, env_key: str, env_
         UserServerToken.user_id == user.id,
         UserServerToken.server_id == server.id,
         UserServerToken.env_key == env_key,
+        UserServerToken.account_label == account_label,
     ).first()
 
+    encrypted_value = encrypt_token(env_value)
     if token:
-        token.env_value = env_value
+        token.env_value = encrypted_value
     else:
         token = UserServerToken(
             user_id=user.id,
             server_id=server.id,
             env_key=env_key,
-            env_value=env_value,
+            env_value=encrypted_value,
+            account_label=account_label,
         )
         db.add(token)
     db.commit()
 
 
-def delete_user_tokens(db: Session, user: User, server_name: str):
-    """Delete all per-user tokens for a server."""
+def delete_user_tokens(db: Session, user: User, server_name: str,
+                       account_label: str | None = None):
+    """Delete per-user tokens for a server.
+
+    If account_label is given, delete only that account's tokens.
+    If None, delete all tokens (all accounts) for backward compat.
+    """
     server = db.query(MCPServer).filter(MCPServer.name == server_name).first()
     if not server:
         raise ValueError(f"Unknown server: {server_name}")
 
-    db.query(UserServerToken).filter(
+    q = db.query(UserServerToken).filter(
         UserServerToken.user_id == user.id,
         UserServerToken.server_id == server.id,
-    ).delete()
+    )
+    if account_label is not None:
+        q = q.filter(UserServerToken.account_label == account_label)
+    q.delete()
     db.commit()
 
 
-def get_user_tokens(db: Session, user: User, server_name: str) -> dict[str, str]:
-    """Get per-user tokens for a server as {env_key: env_value}."""
+def get_user_tokens(db: Session, user: User, server_name: str,
+                    account_label: str | None = None) -> dict[str, str]:
+    """Get per-user tokens for a server as {env_key: env_value}.
+
+    If account_label is given, return only that account's tokens.
+    If None, return the first account's tokens (backward compat for
+    single-account callers) or tokens with no account_label.
+    """
     server = db.query(MCPServer).filter(MCPServer.name == server_name).first()
     if not server:
         return {}
 
-    tokens = db.query(UserServerToken).filter(
+    if account_label is not None:
+        tokens = db.query(UserServerToken).filter(
+            UserServerToken.user_id == user.id,
+            UserServerToken.server_id == server.id,
+            UserServerToken.account_label == account_label,
+        ).all()
+    else:
+        # Backward compat: try tokens with no label first, then fall back to first account
+        tokens = db.query(UserServerToken).filter(
+            UserServerToken.user_id == user.id,
+            UserServerToken.server_id == server.id,
+            UserServerToken.account_label == None,
+        ).all()
+        if not tokens:
+            # Return the first account's tokens (oldest by created_at)
+            first = db.query(UserServerToken).filter(
+                UserServerToken.user_id == user.id,
+                UserServerToken.server_id == server.id,
+            ).order_by(UserServerToken.created_at).first()
+            if first and first.account_label:
+                tokens = db.query(UserServerToken).filter(
+                    UserServerToken.user_id == user.id,
+                    UserServerToken.server_id == server.id,
+                    UserServerToken.account_label == first.account_label,
+                ).all()
+
+    result = {}
+    for t in tokens:
+        try:
+            result[t.env_key] = decrypt_token(t.env_value)
+        except Exception:
+            # Fallback: treat as plaintext (should not happen after migration)
+            logger.warning(f"Token decryption failed for key {t.env_key} (id={t.id}) — returning raw value")
+            result[t.env_key] = t.env_value
+    return result
+
+
+def get_user_accounts(db: Session, user: User, server_name: str) -> list[str]:
+    """Get list of connected account labels for a server.
+
+    Returns list of account_label strings (e.g. Gmail addresses for iris).
+    Excludes tokens with no account_label (legacy single-account).
+    """
+    server = db.query(MCPServer).filter(MCPServer.name == server_name).first()
+    if not server:
+        return []
+
+    tokens = db.query(UserServerToken.account_label).filter(
         UserServerToken.user_id == user.id,
         UserServerToken.server_id == server.id,
-    ).all()
-    return {t.env_key: t.env_value for t in tokens}
+        UserServerToken.account_label != None,
+    ).order_by(UserServerToken.created_at).distinct().all()
+    return [t[0] for t in tokens]
+
+
+def get_server_extra(server_name: str) -> dict:
+    """Get extra metadata for a server (e.g. oauth_provider)."""
+    return _server_extra.get(server_name, {})
 
 
 def get_server_info(db: Session, server_name: str) -> Optional[dict]:

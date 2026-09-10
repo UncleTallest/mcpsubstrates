@@ -1,3 +1,10 @@
+# Project name pinned explicitly so it never derives from the directory name.
+# Without this, Compose prefixes volumes with the deploy dir, producing the
+# `mcpsubstrates_mcpsubstrates-data` stutter that silently broke a backup on
+# 2026-09-10 (docker run -v mcpsubstrates-data:... created an EMPTY new volume
+# instead of erroring). See domain1-mcpsubstrates-rehome-2026-09-10.md.
+name: mcpsubstrates
+
 services:
   mcpsubstrates:
     build:
@@ -39,9 +46,15 @@ services:
       - mcpsubstrates
 
 volumes:
+  # Explicit `name:` on each volume overrides the project prefix entirely, so these
+  # are literally `mcpsubstrates-data` / `caddy-data` / `caddy-config` on disk --
+  # i.e. the names the obvious `docker run -v <name>:/data ...` backup command expects.
   mcpsubstrates-data:   # SQLite DB persistence
+    name: mcpsubstrates-data
   caddy-data:           # TLS certs
+    name: caddy-data
   caddy-config:         # Caddy runtime config
+    name: caddy-config
 
 networks:
   web:

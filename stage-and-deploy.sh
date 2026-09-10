@@ -11,8 +11,10 @@
 
 set -euo pipefail
 
-DEPLOY_HOST="${DEPLOY_HOST:-root@51.15.89.94}"
-REMOTE_DIR="/opt/mcpsubstrates"
+# NOTE 2026-09-10: 51.15.89.94 was the Scaleway box, decommissioned in the shutdown.
+# Set DEPLOY_HOST explicitly until the replacement's IP is baked in here.
+DEPLOY_HOST="${DEPLOY_HOST:?set DEPLOY_HOST=root@<new-host-ip> (old Scaleway box is gone)}"
+REMOTE_DIR="/opt/mcp-servers"   # renamed from /opt/mcpsubstrates, see deploy.sh
 
 # Resolve the MCP-servers directory (parent of this script)
 SCRIPT_DIR="$(cd "$(dirname "$0")" && pwd)"

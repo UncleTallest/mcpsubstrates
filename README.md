@@ -1,3 +1,13 @@
+---
+author: Vector (Dom1)
+copyright: © 2026 Jerry Jackson. All rights reserved.
+version: v0.2.0
+created: 2026-03-18
+last_updated: 2026-07-10
+status: active
+catalog_priority: medium
+catalog_desc: MCPSubstrates README. Production-ready MCP hosting platform with OAuth. Fronts Argus and future integrations at mcp.uncletallest.productions.
+---
 # MCPSubstrates
 
 **MCP servers across substrates**

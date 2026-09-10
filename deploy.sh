@@ -1,5 +1,14 @@
 #!/usr/bin/env bash
-# MCPSubstrates — first deploy on Scaleway STARDUST1-S (Debian Bookworm)
+# MCPSubstrates — first deploy on a fresh Debian instance.
+# Originally written for Scaleway STARDUST1-S (Bookworm); nothing here is
+# provider-specific. Verified portable during the 2026-09-10 Scaleway-shutdown
+# migration — see domain1-mcpsubstrates-rehome-2026-09-10.md.
+#
+# On GCP specifically, before running this:
+#   - firewall must allow ingress tcp:80, tcp:443 AND udp:443 (HTTP/3 / QUIC)
+#   - the instance must join the tailnet (argus's backend is a tailnet address)
+#   - free tier = e2-micro, standard PD, in us-west1 / us-central1 / us-east1 only
+#
 # Run as root on a fresh instance: bash deploy.sh
 #
 # Prerequisites:
@@ -16,7 +25,9 @@
 set -euo pipefail
 
 DOMAIN="mcpsubstrates.uncletallest-productions.org"
-DEPLOY_DIR="/opt/mcpsubstrates"
+DEPLOY_DIR="/opt/mcp-servers"   # the COLLECTION; the gateway app is ${DEPLOY_DIR}/mcpsubstrates
+                                # (renamed 2026-09-10 to kill the /opt/mcpsubstrates/mcpsubstrates
+                                #  stutter and mirror Substrate's tools/external-tools/MCP-servers/)
 
 echo "=== MCPSubstrates Deploy ==="
 echo "Target: ${DOMAIN}"
@@ -136,26 +147,17 @@ ENVEOF
     echo "  >>> EDIT ${ENV_FILE} to add your API tokens <<<"
 fi
 
-# --- 4. Build and start ---
+# --- 4. Ensure swap exists (bcrypt + mcp compile can OOM on 1 GB instances) ---
 echo ""
-echo "[4/4] Building and starting containers..."
-cd "${DEPLOY_DIR}/mcpsubstrates"
-
-# The docker-compose build context is ../ (parent = DEPLOY_DIR)
-# so the sibling server dirs must be at DEPLOY_DIR/forgejo-mcp/ etc.
-docker compose build
-docker compose up -d
-
-echo ""
-echo "=== Deploy complete ==="
-echo ""
-echo "Services:"
-docker compose ps
-echo ""
-echo "Next steps:"
-echo "  1. Edit ${ENV_FILE} — add your API tokens"
-echo "  2. Restart: cd ${DEPLOY_DIR}/mcpsubstrates && docker compose restart mcpsubstrates"
-echo "  3. Check logs: docker compose logs -f"
-echo "  4. Verify: curl https://${DOMAIN}/"
-echo ""
-echo "Caddy will auto-provision TLS once DNS resolves to this IP."
+echo "[4/5] Checking swap..."
+if [ "$(swapon --show | wc -l)" -gt 0 ]; then
+    echo "  Swap already active: $(free -h | awk '/Swap/{print $2}')"
+else
+    echo "  No swap found — creating 1 GB swapfile..."
+    fallocate -l 1G /swapfile
+    chmod 600 /swapfile
+    mkswap /swapfile
+    swapon /swapfile
+    # Persist across reboots
+    grep -q '/swapfile' /etc/fstab || echo '/swapfile none swap sw 0 0' >> /etc/fstab
+    echo "  Swa

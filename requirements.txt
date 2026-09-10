@@ -7,5 +7,6 @@ sqlalchemy>=2.0.30
 aiosqlite>=0.20.0
 python-jose[cryptography]>=3.3.0
 passlib[bcrypt]>=1.7.4
-mcp>=1.0.0
+cryptography>=42.0.0
+mcp>=1.0.0,<2.0.0
 pydantic>=2.0.0

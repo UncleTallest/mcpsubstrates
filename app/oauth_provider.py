@@ -118,49 +118,26 @@ class MCPSubstratesOAuthProvider:
         self, client: OAuthClientInformationFull, params: AuthorizationParams
     ) -> str:
         """
-        Auto-approve and redirect back with an auth code.
+        Gate the authorization flow behind a real login screen.
 
-        MVP: no consent screen. Creates a demo user if needed.
+        Stores the pending OAuth params and redirects to /login?session=<id>.
+        The login handler validates credentials, issues the OAuthAuthCode bound
+        to the authenticated user, and redirects back to the client's redirect_uri.
         """
-        db = self._db()
-        try:
-            # Get or create user (MVP: single auto-approved user)
-            user = db.query(User).filter(User.email == "demo@mcpsubstrates.com").first()
-            if not user:
-                user = User(email="demo@mcpsubstrates.com")
-                db.add(user)
-                db.commit()
-                db.refresh(user)
+        from .login import store_pending_auth
 
-            # Generate auth code
-            code = secrets.token_urlsafe(32)
-            expires = datetime.utcnow() + timedelta(seconds=AUTH_CODE_TTL)
+        session_id = store_pending_auth({
+            "client_id": client.client_id,
+            "redirect_uri": str(params.redirect_uri),
+            "redirect_uri_provided_explicitly": params.redirect_uri_provided_explicitly,
+            "code_challenge": params.code_challenge,
+            "scopes": " ".join(params.scopes) if params.scopes else "",
+            "resource": params.resource,
+            "state": params.state,
+        })
 
-            auth_code = OAuthAuthCode(
-                code=code,
-                client_id=client.client_id,
-                user_id=user.id,
-                redirect_uri=str(params.redirect_uri),
-                redirect_uri_provided_explicitly=params.redirect_uri_provided_explicitly,
-                code_challenge=params.code_challenge,
-                scopes=" ".join(params.scopes) if params.scopes else "",
-                resource=params.resource,
-                expires_at=expires,
-            )
-            db.add(auth_code)
-            db.commit()
-
-            logger.info(f"Auth code issued for client {client.client_id}")
-
-            # Build redirect URL with code
-            redirect_url = construct_redirect_uri(
-                str(params.redirect_uri),
-                code=code,
-                state=params.state,
-            )
-            return redirect_url
-        finally:
-            db.close()
+        logger.info(f"Pending auth stored for client {client.client_id}, redirecting to login")
+        return f"/login?session={session_id}"
 
     async def load_authorization_code(
         self, client: OAuthClientInformationFull, authorization_code: str
