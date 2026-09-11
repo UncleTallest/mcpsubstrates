@@ -8,5 +8,6 @@ aiosqlite>=0.20.0
 python-jose[cryptography]>=3.3.0
 passlib[bcrypt]>=1.7.4
 cryptography>=42.0.0
-mcp>=1.0.0,<2.0.0
+mcp>=1.10.0,<2.0.0   # call_tool(validate_input=...) arrived in 1.10.0; mcp_transport.py uses it
+jsonschema>=4.20.0   # hub validates tool args itself (mcp_transport._validate_arguments)
 pydantic>=2.0.0

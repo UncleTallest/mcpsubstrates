@@ -20,6 +20,8 @@ import os
 from contextvars import ContextVar
 from typing import Any
 
+import jsonschema
+
 from pydantic import AnyHttpUrl
 from starlette.applications import Starlette
 from starlette.middleware import Middleware
@@ -39,7 +41,7 @@ from mcp.server.auth.provider import ProviderTokenVerifier
 import mcp.types as mcp_types
 
 from .database import get_db, SessionLocal, User, MCPServer as MCPServerModel
-from .registry import get_manager, get_enabled_server_names, get_user_tokens
+from .registry import get_manager, get_enabled_server_names, get_user_tokens, get_user_accounts
 from .oauth_provider import MCPSubstratesOAuthProvider
 
 logger = logging.getLogger(__name__)
@@ -64,6 +66,82 @@ def _resolve_user_from_subject(db, subject: str | None) -> User | None:
     except (ValueError, TypeError):
         return None
     return db.query(User).filter(User.id == user_id).first()
+
+
+def _tool_takes_account(manager, server_name: str, tool_name: str) -> bool:
+    """True if this tool's input schema declares an `account` property.
+
+    That's the multi-account marker (iris today): the backend advertises
+    `account`, the hub consumes it to pick which stored token to inject.
+    Data-driven from the schema so a future multi-account server needs no
+    hub change.
+    """
+    for t in manager.get_tools_for_servers([server_name]):
+        if t.name == tool_name:
+            props = (t.input_schema or {}).get("properties", {}) or {}
+            return "account" in props
+    return False
+
+
+def _validate_arguments(manager, server_name: str, tool_name: str,
+                        arguments: dict[str, Any]) -> str | None:
+    """Validate call arguments against the tool's advertised inputSchema.
+
+    Replaces the MCP SDK's built-in check (call_tool(validate_input=True)),
+    which runs BEFORE our handler. Iris lists `account` in `required`
+    (2026-09-11) so clients send it up front; left to the SDK, an omitted
+    account would fail with a generic "'account' is a required property" and
+    _missing_account_message -- the one that names the caller's connected
+    accounts -- would never fire. So the hub owns ordering: account check
+    first, then this. Validate the ORIGINAL arguments (account still present);
+    call_tool pops it before forwarding. Returns the error text, or None.
+    """
+    for t in manager.get_tools_for_servers([server_name]):
+        if t.name == tool_name:
+            schema = t.input_schema or {}
+            if not schema:
+                return None
+            try:
+                jsonschema.validate(instance=arguments, schema=schema)
+            except jsonschema.ValidationError as e:
+                return e.message
+            return None
+    return None
+
+
+def _missing_account_message(user: User, server_name: str, tool_name: str,
+                             accounts: list[str]) -> str:
+    """Explain the failure and hand the caller a concrete next call.
+
+    Operator policy (2026-09-11): a multi-account call with no `account`
+    ALWAYS fails -- even when only one account is connected -- so cognates
+    build the habit of naming it. Never guess: the old fallback (unlabeled
+    legacy token, else oldest-connected account) silently authenticated as
+    the wrong account, surfacing as invalid_grant or, worse, as a successful
+    write into someone else's Drive.
+    """
+    signed_in = user.email
+    head = (
+        f"Error: no 'account' given for {tool_name}. {server_name} calls must name the "
+        f"account explicitly -- the hub no longer guesses. You're signed in to "
+        f"MCPSubstrates as {signed_in}."
+    )
+    if not accounts:
+        return (
+            f"{head} You have no {server_name} accounts connected yet -- connect one at "
+            f"/dashboard, then re-run with account=\"<that account's email>\"."
+        )
+    listed = ", ".join(accounts)
+    own = next((a for a in accounts if a.lower() == (signed_in or "").lower()), None)
+    if own:
+        return (
+            f"{head} Connected {server_name} accounts: {listed}. If {own} is the right one, "
+            f"re-run with account=\"{own}\"; otherwise pass one of the others."
+        )
+    return (
+        f"{head} Connected {server_name} accounts: {listed} (your sign-in email isn't "
+        f"one of them). Re-run with account set to the one this call should use."
+    )
 
 
 def _build_mcp_server() -> MCPServer:
@@ -104,8 +182,12 @@ def _build_mcp_server() -> MCPServer:
             for t in tools
         ]
 
-    @server.call_tool()
+    # validate_input=False: the hub validates itself, AFTER the account check --
+    # see _validate_arguments for why the SDK's pre-handler validation can't be used.
+    @server.call_tool(validate_input=False)
     async def call_tool(name: str, arguments: dict[str, Any]) -> list[mcp_types.TextContent]:
+        arguments = dict(arguments or {})
+        original_arguments = dict(arguments)   # snapshot before `account` is popped
         user = _current_user.get()
         db = _current_db.get()
         manager = get_manager()
@@ -132,6 +214,14 @@ def _build_mcp_server() -> MCPServer:
             # and use it for token lookup. Strip it from arguments before forwarding
             # to the subprocess — the backend server doesn't know about accounts.
             account_label = arguments.pop("account", None)
+            if isinstance(account_label, str):
+                account_label = account_label.strip() or None
+            if account_label is None and _tool_takes_account(manager, server_name, name):
+                accounts = get_user_accounts(db, user, server_name)
+                return [mcp_types.TextContent(
+                    type="text",
+                    text=_missing_account_message(user, server_name, name, accounts),
+                )]
             user_tokens = get_user_tokens(db, user, server_name, account_label=account_label)
             required_keys = [k.strip() for k in (db_server.token_env_keys or "").split(",") if k.strip()]
             missing = [k for k in required_keys if k not in user_tokens]
@@ -142,6 +232,13 @@ def _build_mcp_server() -> MCPServer:
                          f"Set them via the dashboard at /dashboard.",
                 )]
             env_overrides = user_tokens
+
+        validation_error = _validate_arguments(manager, server_name, name, original_arguments)
+        if validation_error:
+            return [mcp_types.TextContent(
+                type="text",
+                text=f"Error: Input validation error for {name}: {validation_error}",
+            )]
 
         logger.info(f"MCP transport: routing {name} -> {server_name}")
         result = await manager.call_tool(name, arguments, env_overrides=env_overrides)
