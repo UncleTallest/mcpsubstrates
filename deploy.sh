@@ -25,9 +25,13 @@
 set -euo pipefail
 
 DOMAIN="mcpsubstrates.uncletallest-productions.org"
-DEPLOY_DIR="/opt/mcp-servers"   # the COLLECTION; the gateway app is ${DEPLOY_DIR}/mcpsubstrates
-                                # (renamed 2026-09-10 to kill the /opt/mcpsubstrates/mcpsubstrates
-                                #  stutter and mirror Substrate's tools/external-tools/MCP-servers/)
+DEPLOY_DIR="/opt/mcpsubstrates"   # MUST match stage-and-deploy.sh's REMOTE_DIR.
+                                  # NOTE: an earlier 2026-09-10 edit renamed this to
+                                  # /opt/mcp-servers, but the live GCP host was deployed at
+                                  # /opt/mcpsubstrates -- reverted so the scripts match reality.
+                                  # The rename belongs with the servers/-as-children
+                                  # restructure (domain1-mcp-servers-repo-extraction), not
+                                  # piecemeal.
 
 echo "=== MCPSubstrates Deploy ==="
 echo "Target: ${DOMAIN}"
@@ -125,6 +129,11 @@ SECRET_KEY=${SECRET}
 ALLOWED_ORIGINS=https://claude.ai,https://${DOMAIN}
 DATABASE_URL=sqlite:////data/mcpsubstrates.db
 
+# Backend discovery timeout. The 10s default is too short on small instances --
+# iris (googleapis: drive_v3 + sheets_v4) exceeds it on a GCP e2-micro and then
+# reports 0 tools with an EMPTY error, since str(asyncio.TimeoutError()) == "".
+MCP_DISCOVERY_TIMEOUT=45
+
 # --- Fill these in ---
 
 # Forgejo
@@ -160,4 +169,29 @@ else
     swapon /swapfile
     # Persist across reboots
     grep -q '/swapfile' /etc/fstab || echo '/swapfile none swap sw 0 0' >> /etc/fstab
-    echo "  Swa
+    echo "  Swap created and made permanent."
+fi
+
+# --- 5. Build and start ---
+echo ""
+echo "[5/5] Building and starting containers..."
+cd "${DEPLOY_DIR}/mcpsubstrates"
+
+# The docker-compose build context is ../ (parent = DEPLOY_DIR)
+# so the sibling server dirs must be at DEPLOY_DIR/forgejo-mcp/ etc.
+docker compose build
+docker compose up -d
+
+echo ""
+echo "=== Deploy complete (5/5) ==="
+echo ""
+echo "Services:"
+docker compose ps
+echo ""
+echo "Next steps:"
+echo "  1. Edit ${ENV_FILE} — add your API tokens"
+echo "  2. Restart: cd ${DEPLOY_DIR}/mcpsubstrates && docker compose restart mcpsubstrates"
+echo "  3. Check logs: docker compose logs -f"
+echo "  4. Verify: curl https://${DOMAIN}/"
+echo ""
+echo "Caddy will auto-provision TLS once DNS resolves to this IP."

@@ -46,15 +46,21 @@ services:
       - mcpsubstrates
 
 volumes:
-  # Explicit `name:` on each volume overrides the project prefix entirely, so these
-  # are literally `mcpsubstrates-data` / `caddy-data` / `caddy-config` on disk --
-  # i.e. the names the obvious `docker run -v <name>:/data ...` backup command expects.
+  # DO NOT add an explicit `name:` to these without a planned migration.
+  #
+  # An explicit name removes the project prefix, so `mcpsubstrates_mcpsubstrates-data`
+  # would become `mcpsubstrates-data` -- a DIFFERENT volume. Docker cannot rename a
+  # volume, so the running host would come up on fresh EMPTY volumes and silently
+  # orphan the restored database and TLS certs. (Reverted 2026-09-10 before a redeploy
+  # for exactly that reason.)
+  #
+  # The live host uses the project-prefixed names: mcpsubstrates_mcpsubstrates-data,
+  # mcpsubstrates_caddy-data, mcpsubstrates_caddy-config. Back up with THOSE names.
+  # If the un-prefixed names are ever wanted, the change requires: down, re-restore
+  # both tarballs into the new volume names, up -- deliberately, not as a side effect.
   mcpsubstrates-data:   # SQLite DB persistence
-    name: mcpsubstrates-data
   caddy-data:           # TLS certs
-    name: caddy-data
   caddy-config:         # Caddy runtime config
-    name: caddy-config
 
 networks:
   web:
