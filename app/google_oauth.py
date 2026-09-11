@@ -40,8 +40,15 @@ _pending_auths: dict[str, dict] = {}
 GOOGLE_AUTH_URL = "https://accounts.google.com/o/oauth2/v2/auth"
 GOOGLE_TOKEN_URL = "https://oauth2.googleapis.com/token"
 GOOGLE_USERINFO_URL = "https://www.googleapis.com/oauth2/v2/userinfo"
+# 2026-09-11: added auth/spreadsheets for the Iris Sheets backend (originally
+# added 2026-08-28, lost to a file-rollback -- see iris's backends/types.ts
+# header). Enabling the Sheets API in the Cloud project isn't enough on its
+# own -- this scope also has to be requested at consent, or Sheets calls 400.
+# Existing connected accounts need to re-run /servers/iris/oauth/start to
+# pick this up; it won't retroactively apply to already-issued tokens.
 GOOGLE_SCOPES = [
     "https://www.googleapis.com/auth/drive",
+    "https://www.googleapis.com/auth/spreadsheets",
     "https://www.googleapis.com/auth/userinfo.email",
 ]
 
