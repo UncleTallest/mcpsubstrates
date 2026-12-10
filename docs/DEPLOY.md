@@ -56,9 +56,10 @@ git status                      # clean
 git push                        # the commit is on GitHub
 c=$(git rev-parse --short HEAD)
 
-# local tests (from the repo root; all must pass)
-for t in test_account_and_stdio test_google_grants test_public_tool_policy test_mcp_auth test_dashboard_routes; do
-  python3 -B $t.py || break; done
+# local tests (from the repo root, against a throwaway database; all must pass)
+export DATABASE_URL=sqlite:////tmp/mcps-test.db
+python3 -B -m unittest test_account_and_stdio test_google_grants test_public_tool_policy
+for t in test_mcp_auth test_dashboard_routes test_login_pages; do python3 -B $t.py || break; done   # print *-OK
 PYTHONPATH=. python3 -B slots/iris-limited/test_rollout.py
 
 # release files
@@ -150,3 +151,4 @@ of the release you want to return *from*.
 | 2026-12-09 | `fead9ef` | Fold: one hub, site from Caddy, Picker in hub, testers `drive.file` only | `/var/tmp/hub-fold.Z6d9lp` |
 | 2026-12-09 | `7406f7f` | Registration grants all scopes; anonymous `/mcp` gets 401 + `resource_metadata` | `/var/tmp/hub-rel.Y60sdl` |
 | 2026-12-10 | `7285424` | Issuer without trailing slash in discovery (Gemini connects) | `/var/tmp/hub-rel.9LYnDf` |
+| 2026-12-10 | _next_ | Login pages escape URL/form values; Request access + Create account links; dashboard logs out on 401 | |

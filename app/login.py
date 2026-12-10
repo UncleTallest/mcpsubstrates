@@ -20,6 +20,7 @@ Rate limiting:
 First registered user becomes admin (is_admin=True). No separate config needed.
 """
 
+import html
 import os
 import secrets
 import time
@@ -193,23 +194,26 @@ _LOGIN_HTML = """\
            autocomplete="{autocomplete}">
     <button class="btn" type="submit" id="submit-btn">{submit_label}</button>
   </form>
-  <p class="toggle" id="toggle-line">{toggle_html}</p>
+  <p class="toggle" id="toggle-login"{hide_login}>New here? <a href="{request_href}">Request access</a>
+    &middot; Already approved? <a href="#" data-toggle-mode>Create your account</a></p>
+  <p class="toggle" id="toggle-register"{hide_register}>Already have an account? <a href="#" data-toggle-mode>Sign in instead</a>
+    &middot; Not approved yet? <a href="{request_href}">Request access</a></p>
 </div>
 <script>
-let mode = '{mode}';
 function toggleMode() {{
-  mode = mode === 'login' ? 'register' : 'login';
-  document.getElementById('mode-field').value = mode;
-  const isLogin = mode === 'login';
+  const field = document.getElementById('mode-field');
+  field.value = field.value === 'login' ? 'register' : 'login';
+  const isLogin = field.value === 'login';
   document.getElementById('subtitle').textContent = isLogin
     ? 'Sign in to connect your tools' : 'Create your account';
   document.getElementById('submit-btn').textContent = isLogin ? 'Sign in' : 'Create account';
   document.querySelector('[name=password]').setAttribute('autocomplete',
     isLogin ? 'current-password' : 'new-password');
-  document.getElementById('toggle-line').innerHTML = isLogin
-    ? "Don't have an account? <a onclick='toggleMode()'>Create one</a>"
-    : "Already have an account? <a onclick='toggleMode()'>Sign in instead</a>";
+  document.getElementById('toggle-login').hidden = !isLogin;
+  document.getElementById('toggle-register').hidden = isLogin;
 }}
+document.querySelectorAll('[data-toggle-mode]').forEach(link =>
+  link.addEventListener('click', event => {{ event.preventDefault(); toggleMode(); }}));
 </script>
 </body>
 </html>"""
@@ -239,7 +243,7 @@ _REQUEST_HTML = """\
     <textarea id="message" name="message" placeholder="Briefly describe your use case...">{message}</textarea>
     <button class="btn" type="submit">Request Access</button>
   </form>
-  <p class="toggle">Already have an account? <a href="/login?session={session}">Sign in</a></p>
+  <p class="toggle">Already approved or have an account? <a href="{login_href}">Sign in or create your account</a></p>
 </div>
 </body>
 </html>"""
@@ -260,47 +264,63 @@ _REQUEST_SENT_HTML = """\
   <div class="auth-heading"><h1>MCPSubstrates</h1><button type="button" class="shell-theme-toggle" aria-label="Day mode" aria-pressed="false">◐</button></div>
   <p class="sub">Request received</p>
   <div class="alert success">
-    Your request has been submitted. The admin will review it and let you know
-    when your account is ready.
+    Your request has been submitted. Requests are approved by hand, so this can take a while;
+    you'll hear back when it's done.
   </div>
   <p style="margin-top:1.5rem;font-size:.85rem;color:var(--muted)">
-    Once approved, return here and create your account using this same email address.
+    Once approved, connect again from your app (or open the dashboard and choose Login), then choose
+    <em>Create your account</em> and use this same email address.
   </p>
 </div>
 </body>
 </html>"""
 
 
+def _esc(value) -> str:
+    """Escape any value placed into these pages (URL parameters and form fields are attacker-controlled)."""
+    return html.escape(str(value or ""), quote=True)
+
+
+def _alert(alert: str, alert_type: str) -> str:
+    kind = alert_type if alert_type in ("error", "success") else "error"
+    return f'<div class="alert {kind}">{_esc(alert)}</div>' if alert else ""
+
+
+def _page_href(path: str, session: str, email: str = "") -> str:
+    params = {"session": session or ""}
+    if email:
+        params["email"] = email
+    return _esc(f"{path}?{urlencode(params)}")
+
+
 def _render_login(session: str, mode: str = "login", alert: str = "",
                   alert_type: str = "error", email: str = "") -> str:
+    mode = "register" if mode == "register" else "login"
     is_login = mode == "login"
-    alert_html = f'<div class="alert {alert_type}">{alert}</div>' if alert else ""
     return _LOGIN_HTML.format(
         style=_BASE_STYLE,
-        session=session,
+        session=_esc(session),
         mode=mode,
         subtitle="Sign in to connect your tools" if is_login else "Create your account",
-        alert_html=alert_html,
-        email=email,
+        alert_html=_alert(alert, alert_type),
+        email=_esc(email),
         autocomplete="current-password" if is_login else "new-password",
         submit_label="Sign in" if is_login else "Create account",
-        toggle_html=(
-            "Don't have an account? <a onclick='toggleMode()'>Create one</a>"
-            if is_login else
-            "Already have an account? <a onclick='toggleMode()'>Sign in instead</a>"
-        ),
+        request_href=_page_href("/request-access", session, email),
+        hide_login="" if is_login else " hidden",
+        hide_register=" hidden" if is_login else "",
     )
 
 
 def _render_request(session: str, alert: str = "", alert_type: str = "error",
                     email: str = "", message: str = "") -> str:
-    alert_html = f'<div class="alert {alert_type}">{alert}</div>' if alert else ""
     return _REQUEST_HTML.format(
         style=_BASE_STYLE,
-        session=session,
-        alert_html=alert_html,
-        email=email,
-        message=message,
+        session=_esc(session),
+        alert_html=_alert(alert, alert_type),
+        email=_esc(email),
+        message=_esc(message),
+        login_href=_page_href("/login", session),
     )
 
 
@@ -326,6 +346,9 @@ async def login_submit(request: Request, db: Session = Depends(get_db)):
         html = _render_login(session=session_id, mode=mode, alert=msg, email=email)
         return HTMLResponse(html, status_code=status)
 
+    if mode not in ("login", "register"):
+        mode = "login"
+
     if not email or not password:
         return error("Email and password are required.")
 
@@ -348,7 +371,7 @@ async def login_submit(request: Request, db: Session = Depends(get_db)):
             # Put pending auth back so the request-access flow can use it
             _pending_auths[session_id] = {**pending, "created_at": time.time()}
             return RedirectResponse(
-                url=f"/request-access?session={session_id}&email={email}",
+                url="/request-access?" + urlencode({"session": session_id, "email": email}),
                 status_code=303,
             )
 
@@ -376,7 +399,8 @@ async def login_submit(request: Request, db: Session = Depends(get_db)):
         if not user or not user.password_hash:
             _record_failure(ip)
             _pending_auths[session_id] = {**pending, "created_at": time.time()}
-            return error("No account found for that email. Create one instead.")
+            return error("No account found for that email. If you've been approved, choose Create your account; "
+                         "otherwise, request access.")
         if not pwd_context.verify(password, user.password_hash):
             _record_failure(ip)
             _pending_auths[session_id] = {**pending, "created_at": time.time()}
@@ -446,7 +470,7 @@ async def request_access_submit(request: Request, db: Session = Depends(get_db))
     if existing_req:
         if existing_req.status == "approved":
             # Already approved — redirect back to login/register
-            return RedirectResponse(url=f"/login?session={session_id}", status_code=303)
+            return RedirectResponse(url="/login?" + urlencode({"session": session_id}), status_code=303)
         if existing_req.status == "pending":
             return HTMLResponse(
                 _render_request(
