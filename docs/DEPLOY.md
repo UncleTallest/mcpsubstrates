@@ -151,4 +151,4 @@ of the release you want to return *from*.
 | 2026-12-09 | `fead9ef` | Fold: one hub, site from Caddy, Picker in hub, testers `drive.file` only | `/var/tmp/hub-fold.Z6d9lp` |
 | 2026-12-09 | `7406f7f` | Registration grants all scopes; anonymous `/mcp` gets 401 + `resource_metadata` | `/var/tmp/hub-rel.Y60sdl` |
 | 2026-12-10 | `7285424` | Issuer without trailing slash in discovery (Gemini connects) | `/var/tmp/hub-rel.9LYnDf` |
-| 2026-12-10 | _next_ | Login pages escape URL/form values; Request access + Create account links; dashboard logs out on 401 | |
+| 2026-12-10 | `ac4c320` | Login pages escape URL/form values; Request access + Create account links; dashboard logs out on 401; site from `mcpsubstrates-site` tag `v2026.12.0` | `/var/tmp/hub-rel.HDVh3w` |
