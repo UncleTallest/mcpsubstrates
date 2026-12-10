@@ -1,4 +1,9 @@
 # Blue-green deployment
+
+> **Superseded 2026-12-10 for releases.** The hub is now one container per release, switched by a Caddy reload:
+> see [DEPLOY.md](DEPLOY.md). The compose slots, `switch-color.sh` and the blue/green OAuth routing below describe
+> the pre-fold layout and are kept for history and for the snapshot rehearsal idea.
+
 ## Rehearse a private candidate
 The rehearsal starts an image alongside the running hub in a separate Compose project and network. It publishes no host port. Caddy continues to use the running production service. The candidate runs database startup against a checked SQLite snapshot in a private host directory. It reads the existing application environment for OAuth and token encryption configuration.
 Build and tag a candidate image, then run this on the deployment host. The launcher checks the candidate's native SQLite binding and discovers the actual data mount from the running container before taking a consistent backup.

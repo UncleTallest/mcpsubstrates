@@ -1,5 +1,6 @@
 #!/usr/bin/env bash
 # MCPSubstrates — first deploy on a fresh Debian instance.
+# Fresh hosts only. Routine releases: deployment/deploy-hub-fold.sh, see docs/DEPLOY.md.
 # Originally written for Scaleway STARDUST1-S (Bookworm); nothing here is
 # provider-specific. Verified portable during the 2026-09-10 Scaleway-shutdown
 # migration — see domain1-mcpsubstrates-rehome-2026-09-10.md.
