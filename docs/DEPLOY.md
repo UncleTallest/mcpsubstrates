@@ -77,16 +77,17 @@ c=$(git rev-parse --short HEAD)
 # local tests (from the repo root, against a throwaway database; all must pass)
 export DATABASE_URL=sqlite:////tmp/mcps-test.db
 python3 -B -m unittest test_account_and_stdio test_google_grants test_public_tool_policy
-python3 -B -m unittest test_calendar_write_gate test_prepared_sets test_opt_in
+python3 -B -m unittest test_calendar_write_gate test_prepared_sets test_opt_in test_rollout
 for t in test_mcp_auth test_dashboard_routes test_login_pages; do python3 -B $t.py || break; done   # print *-OK
-PYTHONPATH=. python3 -B slots/iris-limited/test_rollout.py
 
 # release files
 git archive "$c" app -o /tmp/app-$c.tar
 git show "$c":deployment/deploy-hub-fold.sh > /tmp/deploy-hub-fold.sh
 ```
 
-`test_rollout.py` still sits in the superseded `slots/` folder; move it to the root before `slots/` is deleted.
+Operator checks that run inside a hub container (read-only) live in `deployment/checks/`:
+`check_fixture.py` (which fixture items a limited account can open) and `check_migrated.py` (a switched account's
+grants and Picker token). Both read their account from environment variables; see each file's header.
 
 `site.tar` is the public site (`index.html`, `privacy.html`, `assets/`). Until MoAS's `mcpsubstrates-site` repo has a
 tagged release, reuse the interim copy: `~/Datasets/Cubicles/Scriptorum/rescue/2026-12-09-site-interim/site.tar`, or
