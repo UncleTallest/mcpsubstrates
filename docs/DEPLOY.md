@@ -77,29 +77,49 @@ c=$(git rev-parse --short HEAD)
 # local tests (from the repo root, against a throwaway database; all must pass)
 export DATABASE_URL=sqlite:////tmp/mcps-test.db
 python3 -B -m unittest test_account_and_stdio test_google_grants test_public_tool_policy
-python3 -B -m unittest test_calendar_write_gate test_prepared_sets test_opt_in test_rollout
+python3 -B -m unittest test_calendar_write_gate test_prepared_sets test_opt_in test_rollout test_shared_files
 for t in test_mcp_auth test_dashboard_routes test_login_pages; do python3 -B $t.py || break; done   # print *-OK
 
 # release files
 git archive "$c" app -o /tmp/app-$c.tar
 git show "$c":deployment/deploy-hub-fold.sh > /tmp/deploy-hub-fold.sh
+
+# the public site, from the site repo's newest tag
+site=~/Datasets/Cubicles/Museum/Fabrica/uncletallest-productions/mcpsubstrates-site
+git -C $site fetch --tags
+tag=$(git -C $site describe --tags --abbrev=0 origin/main); echo "site tag: $tag"
+git -C $site archive "$tag" -o /tmp/site.tar
 ```
 
 Operator checks that run inside a hub container (read-only) live in `deployment/checks/`:
 `check_fixture.py` (which fixture items a limited account can open) and `check_migrated.py` (a switched account's
 grants and Picker token). Both read their account from environment variables; see each file's header.
 
-`site.tar` is the public site (`index.html`, `privacy.html`, `assets/`). Until MoAS's `mcpsubstrates-site` repo has a
-tagged release, reuse the interim copy: `~/Datasets/Cubicles/Scriptorum/rescue/2026-12-09-site-interim/site.tar`, or
-the one in the previous stage directory on the host. Once that repo is tagged, build `site.tar` from the tag.
+`site.tar` is the public site (`index.html`, `privacy.html`, `assets/`), built from the newest tag of MoAS's
+`mcpsubstrates-site` repo (MoAS tags each site change, e.g. `v2026.12.1`). Untagged commits on its `main` are not
+shipped. Only the files Caddy routes are served: `/`, `/privacy`, `/favicon.ico` and the five `assets/` files listed
+in `deploy-hub-fold.sh`. A new asset file needs that list changed too.
+
+**Site-only update** (no hub release; Caddy serves the files straight from disk, no reload). On the host, as root,
+with the new `site.tar` in `/tmp`:
+
+```bash
+live=$(docker inspect --format '{{range .Mounts}}{{if eq .Destination "/etc/caddy/Caddyfile"}}{{.Source}}{{end}}{{end}}' caddy)
+D=$(grep -m1 -oP 'root \* \K\S+' "$live"); echo "$D"
+docker exec caddy sh -c "rm -rf $D.next && mkdir -p $D.next"
+docker exec -i caddy tar -xf - -C "$D.next" < /tmp/site.tar
+docker exec caddy sh -c "rm -rf $D.prev; mv $D $D.prev; mv $D.next $D"
+```
+
+The previous site stays in `site.prev` for a rollback.
 
 ## 2. Stage (on the host, as root)
 
 ```bash
-scp /tmp/app-$c.tar /tmp/deploy-hub-fold.sh <site.tar> $HOST:/tmp/
+scp /tmp/app-$c.tar /tmp/deploy-hub-fold.sh /tmp/site.tar $HOST:/tmp/      # HOST: e.g. mcpsubstrates-gcp
 ssh $HOST
 sudo -i
-S=$(mktemp -d /var/tmp/hub-rel.XXXXXX)
+S=$(mktemp -d /var/tmp/hub-rel.XXXXXX)                         # a fresh dir every release: stage reuses a base_container file it finds
 mv /tmp/app-<c>.tar $S/app.tar; mv /tmp/site.tar $S/; install -m 700 /tmp/deploy-hub-fold.sh $S/
 EXPECTED_CHANGES="main.py oauth_metadata_fix.py" $S/deploy-hub-fold.sh stage <c> $S
 ```
@@ -174,3 +194,5 @@ of the release you want to return *from*.
 | 2026-12-10 | `ac4c320` | Login pages escape URL/form values; Request access + Create account links; dashboard logs out on 401; site from `mcpsubstrates-site` tag `v2026.12.0` | `/var/tmp/hub-rel.HDVh3w` |
 | 2026-12-10 | `88023f0` | Calendar update/delete, all-day, colour, description, location (Iris); write gate covers them; Iris overlay in the script; Sol's undeployed `appendMode` shipped | `/var/tmp/hub-rel.1Itsbz` |
 | 2026-12-10 | `a42c4fb` | Prepared Drive sets (walk folders, already-granted check, Picker batches of 100); new table `prepared_drive_sets` | |
+| 2026-12-10 | `9c63094` | Iris creates on one account are queued for the login's other limited accounts; Dismiss waiting; Rebuild keeps waiting items; site `v2026.12.2` | |
+| 2026-12-10 | `8cd6008` | New files are queued only for sibling accounts the item is shared with (permissions read with the creator's access; fallback: all) | `/var/tmp/hub-rel.i3fGBz` |

@@ -30,6 +30,7 @@ from .google_grants import find_google_token, verified_scopes
 from .google_scopes import FEATURE_SCOPES
 from .login import router as login_router
 from .iris_picker import router as iris_picker_router
+from .shared_files import note_created
 from .prepared_sets import router as prepared_sets_router
 from .oauth_metadata_fix import IssuerSlashMiddleware
 
@@ -518,7 +519,8 @@ async def mcp_sse_endpoint(
     # --- tools/call ---
     if method == "tools/call":
         tool_name = params.get("name")
-        tool_arguments = params.get("arguments", {})
+        tool_arguments = dict(params.get("arguments") or {})
+        original_arguments = dict(tool_arguments)   # snapshot before `account` is popped
 
         # Check user has access to this tool's server
         server_name = manager.get_server_for_tool(tool_name)
@@ -545,6 +547,8 @@ async def mcp_sse_endpoint(
 
         # Call via subprocess (with per-user token overrides if applicable)
         result = await manager.call_tool(tool_name, tool_arguments, env_overrides=env_overrides)
+        if server_name == "iris":
+            await note_created(db, user, tool_name, original_arguments, result)
 
         if "error" in result and isinstance(result["error"], str):
             return JSONResponse({

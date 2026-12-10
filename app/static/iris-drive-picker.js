@@ -98,6 +98,9 @@ async function irisSetAction(action, account, button) {
         },
       });
       return;
+    } else if (action === 'dismiss') {
+      if (!confirm('Stop offering the files still waiting for ' + account + '? Use this for files that never show up in the picker.')) return;
+      await api('POST', '/servers/iris/picker/sets/dismiss', { account });
     } else if (action === 'remove') {
       if (!confirm('Forget the prepared files list for ' + account + '? Files already granted stay granted.')) return;
       await api('DELETE', '/servers/iris/picker/sets?account=' + encodeURIComponent(account));
