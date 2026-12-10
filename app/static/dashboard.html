@@ -503,7 +503,10 @@ function preparedSetControls(account) {
   }
   const limited = irisPicker?.accounts?.[account] === 'limited';
   const folders = set.roots.length === 1 ? '1 folder' : set.roots.length + ' folders';
-  let state = '<span class="token-status">Prepared: ' + set.total + ' items from ' + folders + '</span>';
+  const sharedOnly = set.roots.length === 0;   // only new files queued from this login's other accounts
+  let state = '<span class="token-status">' + (sharedOnly
+    ? 'Files from your other accounts: ' + set.total
+    : 'Prepared: ' + set.total + ' items from ' + folders) + '</span>';
   let actions = '';
   if (!limited) {
     state += ' <span class="token-status">(ready for after the switch)</span>';
@@ -512,12 +515,12 @@ function preparedSetControls(account) {
   } else if (set.pending > 0) {
     actions += button('choose', 'Choose prepared files (' + set.pending + ' left, ' + set.batches +
       (set.batches === 1 ? ' pass)' : ' passes)'));
-    actions += button('check', 'Recheck');
+    actions += button('check', 'Recheck') + button('dismiss', 'Dismiss waiting');
   } else {
     state += ' <span class="token-status set">all available</span>';
     actions += button('check', 'Recheck');
   }
-  actions += button('build', 'Rebuild') + button('remove', 'Remove list');
+  actions += button('build', sharedOnly ? 'Add folders' : 'Rebuild') + button('remove', 'Remove list');
   return '<div class="account-actions iris-set">' + state + actions + '</div>';
 }
 

@@ -77,7 +77,7 @@ c=$(git rev-parse --short HEAD)
 # local tests (from the repo root, against a throwaway database; all must pass)
 export DATABASE_URL=sqlite:////tmp/mcps-test.db
 python3 -B -m unittest test_account_and_stdio test_google_grants test_public_tool_policy
-python3 -B -m unittest test_calendar_write_gate test_prepared_sets test_opt_in test_rollout
+python3 -B -m unittest test_calendar_write_gate test_prepared_sets test_opt_in test_rollout test_shared_files
 for t in test_mcp_auth test_dashboard_routes test_login_pages; do python3 -B $t.py || break; done   # print *-OK
 
 # release files

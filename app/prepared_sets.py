@@ -236,6 +236,9 @@ async def build_set(payload: BuildRequest, user: User = Depends(current_user), d
         raise HTTPException(502, "Google could not be reached; try again shortly.") from None
 
     row = _set_for(db, user, account) or PreparedDriveSet(user_id=user.id, account=account.casefold())
+    # Keep anything still waiting from before (new files queued from the login's other accounts live here too).
+    carried = json.loads(row.pending_ids) if row.pending_ids else []
+    items = list(dict.fromkeys(items + carried))
     row.source_account, row.roots, row.item_ids = source, json.dumps(roots), json.dumps(items)
     row.pending_ids, row.checked_at, row.built_at = None, None, datetime.utcnow()
     db.add(row)
@@ -312,6 +315,21 @@ async def picked(payload: PickedRequest, user: User = Depends(current_user), db:
         row.pending_ids = json.dumps([item_id for item_id in pending if item_id not in granted])
         row.checked_at = datetime.utcnow()
         db.commit()
+    return _no_store({"account": account, "set": summary(row)})
+
+
+@router.post("/servers/iris/picker/sets/dismiss")
+def dismiss(payload: AccountRequest, user: User = Depends(current_user), db: Session = Depends(get_db)):
+    """Stop offering what is still waiting (files that never show up in the picker), keeping the list itself."""
+    _require_iris(db, user)
+    account = _own_account(db, user, payload.account)
+    row = _set_for(db, user, account)
+    if row is None:
+        raise HTTPException(404, "No prepared files for this account yet.")
+    waiting = set(json.loads(row.pending_ids or "[]"))
+    row.item_ids = json.dumps([item_id for item_id in json.loads(row.item_ids) if item_id not in waiting])
+    row.pending_ids, row.checked_at = "[]", datetime.utcnow()
+    db.commit()
     return _no_store({"account": account, "set": summary(row)})
 
 

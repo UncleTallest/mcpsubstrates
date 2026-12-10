@@ -42,6 +42,7 @@ from mcp.server.auth.provider import ProviderTokenVerifier
 import mcp.types as mcp_types
 
 from .database import get_db, SessionLocal, User, MCPServer as MCPServerModel
+from .shared_files import note_created
 from .registry import can_access_server, get_manager, get_enabled_server_names, resolve_tool_tokens, tool_input_schema
 from .oauth_provider import MCPSubstratesOAuthProvider
 
@@ -165,6 +166,8 @@ def _build_mcp_server() -> MCPServer:
 
         logger.info(f"MCP transport: routing {name} -> {server_name}")
         result = await manager.call_tool(name, arguments, env_overrides=env_overrides)
+        if server_name == "iris":
+            note_created(db, user, name, original_arguments, result)
 
         # Convert subprocess result to MCP content
         if "error" in result and isinstance(result["error"], str):
