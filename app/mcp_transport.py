@@ -26,6 +26,7 @@ from pydantic import AnyHttpUrl
 from starlette.applications import Starlette
 from starlette.middleware import Middleware
 from starlette.middleware.authentication import AuthenticationMiddleware
+from starlette.responses import JSONResponse
 from starlette.routing import Route
 from starlette.types import ASGIApp, Receive, Scope, Send
 
@@ -217,6 +218,20 @@ class UserContextMiddleware:
                     from .oauth import validate_token
                     user = validate_token(auth_header, db)
 
+            if user is None and scope["type"] == "http":
+                # MCP authorization spec: no valid token -> 401 pointing at the protected-resource metadata,
+                # so clients start OAuth instead of carrying on anonymously.
+                metadata = ISSUER_URL.rstrip("/") + "/.well-known/oauth-protected-resource/mcp"
+                response = JSONResponse(
+                    {"error": "invalid_token", "error_description": "Authentication required"},
+                    status_code=401,
+                    headers={"WWW-Authenticate": f'Bearer error="invalid_token", '
+                                                 f'error_description="Authentication required", '
+                                                 f'resource_metadata="{metadata}"'},
+                )
+                await response(scope, receive, send)
+                return
+
             token_user = _current_user.set(user)
             token_db = _current_db.set(db)
             try:
@@ -293,7 +308,9 @@ def get_root_auth_routes() -> list[Route]:
         client_registration_options=ClientRegistrationOptions(
             enabled=True,
             valid_scopes=["mcp:tools", "mcp:read"],
-            default_scopes=["mcp:tools"],
+            # Grant every advertised scope at registration: clients such as Gemini request all of
+            # scopes_supported at /authorize and are refused (invalid_scope) if registration gave fewer.
+            default_scopes=["mcp:tools", "mcp:read"],
         ),
         revocation_options=RevocationOptions(enabled=True),
     )

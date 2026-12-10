@@ -18,15 +18,19 @@ mode="${1:?mode}"; commit="${2:?commit}"; stage="${3:?stage dir}"
 [[ -d "$stage" ]] || { echo "no stage dir $stage"; exit 2; }
 
 host=mcpsubstrates.uncletallest-productions.org
-hub=mcpsubstrates-hub
 image="mcpsubstrates-hub:$commit"
-base_container=mcpsubstrates-website-theme          # current live hub; its image is the build base
-replaced=(mcpsubstrates-website-theme mcpsubstrates-account-appearance mcpsubstrates-site-auth
-          mcpsubstrates-iris-limited-opt-in mcpsubstrates-drive-file-pilot mcpsubstrates-drive-picker-dashboard)
-restart_on_rollback=(mcpsubstrates-website-theme mcpsubstrates-account-appearance mcpsubstrates-site-auth
-                     mcpsubstrates-iris-limited-opt-in)
-# app/ files the fold is expected to change relative to the live hub image. Anything else differing stops staging.
-expected_changes=" main.py login.py google_oauth.py google_scopes.py limited_drive.py iris_picker.py "
+hub="mcpsubstrates-hub-$commit"                     # each release gets its own container name: zero-downtime switch
+# The container Caddy routes to now is the build base and the one this release replaces. Set at stage, then read.
+if [[ -s "$stage/base_container" ]]; then base_container="$(cat "$stage/base_container")"
+else base_container="${BASE_CONTAINER:-$(docker ps --format '{{.Names}}' | grep -E '^mcpsubstrates-hub(-[0-9a-f]+)?$' | head -1)}"
+     base_container="${base_container:-mcpsubstrates-website-theme}"; fi
+[[ "$base_container" != "$hub" ]] || { echo "this commit is already the live hub"; exit 2; }
+# First fold release only: the side containers it replaced (already stopped afterwards; harmless to list).
+legacy=(mcpsubstrates-website-theme mcpsubstrates-account-appearance mcpsubstrates-site-auth
+        mcpsubstrates-iris-limited-opt-in mcpsubstrates-drive-file-pilot mcpsubstrates-drive-picker-dashboard)
+# app/ files this release is expected to change relative to the base. Anything else differing stops staging.
+# Override per release: EXPECTED_CHANGES="mcp_transport.py" deploy-hub-fold.sh stage ...
+expected_changes=" ${EXPECTED_CHANGES:-main.py login.py google_oauth.py google_scopes.py limited_drive.py iris_picker.py} "
 
 exec 9>/run/lock/mcpsubstrates-color.lock
 flock -w 30 9
@@ -107,6 +111,8 @@ EOF
 case "$mode" in
 stage)
     test -s "$stage/app.tar" && test -s "$stage/site.tar"
+    echo "$base_container" > "$stage/base_container"
+    echo "base container (replaced by this release): $base_container"
     echo "== memory before"; free -m
     base_image="$(docker inspect --format '{{.Config.Image}}' "$base_container")"
     echo "base image: $base_image"
@@ -140,14 +146,23 @@ EOF
     # 3. Environment: the live hub's, plus the Picker settings from the opt-in container, plus the allow-list.
     docker inspect --format '{{range .Config.Env}}{{println .}}{{end}}' "$base_container" |
         grep -Ev '^(PATH|LANG|GPG_KEY|PYTHON_VERSION|PYTHON_SHA256|HOME|HOSTNAME)=' > "$stage/hub.env"
-    docker inspect --format '{{range .Config.Env}}{{println .}}{{end}}' mcpsubstrates-iris-limited-opt-in |
-        grep -E '^(IRIS_DRIVE_PICKER_KEY|IRIS_DRIVE_PICKER_APP_ID|IRIS_LIMITED_OPT_IN_ADMIN_ONLY)=' >> "$stage/hub.env"
-    allow="$(docker exec -i "$base_container" python3 -B -c '
+    if grep -q '^IRIS_DRIVE_PICKER_KEY=' "$stage/hub.env"; then
+        echo "Picker settings carried over from $base_container"
+    else
+        docker inspect --format '{{range .Config.Env}}{{println .}}{{end}}' mcpsubstrates-iris-limited-opt-in |
+            grep -E '^(IRIS_DRIVE_PICKER_KEY|IRIS_DRIVE_PICKER_APP_ID|IRIS_LIMITED_OPT_IN_ADMIN_ONLY)=' >> "$stage/hub.env"
+    fi
+    if grep -q '^IRIS_BROAD_DRIVE_USERS=' "$stage/hub.env"; then
+        allow="$(sed -n 's/^IRIS_BROAD_DRIVE_USERS=//p' "$stage/hub.env")"
+        echo "== full-Drive allow-list carried over unchanged: $allow"
+    else   # first fold release: grandfather the non-admin users that exist now
+        allow="$(docker run --rm --env-file "$stage/hub.env" -v mcpsubstrates_mcpsubstrates-data:/data "$image" python3 -B -c '
 from app.database import SessionLocal, User
 with SessionLocal() as db:
     print(",".join(sorted(u.email for u in db.query(User) if u.email and not u.is_admin)))')"
-    echo "IRIS_BROAD_DRIVE_USERS=$allow" >> "$stage/hub.env"
-    echo "== full-Drive allow-list (existing non-admin hub users; admins are always allowed): $allow"
+        echo "IRIS_BROAD_DRIVE_USERS=$allow" >> "$stage/hub.env"
+        echo "== full-Drive allow-list (existing non-admin hub users; admins are always allowed): $allow"
+    fi
     grep -c . "$stage/hub.env" | xargs echo "env entries:"
 
     # 4. Start the hub beside the live containers (no route yet).
@@ -198,7 +213,7 @@ with SessionLocal() as db:
 
 retire)
     cmp -s "$live" "$stage/hub.Caddyfile" || { echo "hub routes are not live; refusing"; exit 3; }
-    for c in "${replaced[@]}"; do
+    for c in "$base_container" "${legacy[@]}"; do
         if grep -q "$c:8000" "$live"; then echo "KEEP $c (still routed)"; continue; fi
         [[ "$(docker inspect --format '{{.State.Running}}' "$c" 2>/dev/null)" == true ]] && docker stop --time 10 "$c" >/dev/null && echo "stopped $c"
     done
@@ -207,15 +222,18 @@ retire)
 
 rollback)
     test -s "$stage/before.Caddyfile"
-    for c in "${restart_on_rollback[@]}"; do docker start "$c" >/dev/null && echo "started $c"; done
-    for i in $(seq 1 30); do   # only the old hub has /health; the side containers start in a few seconds
-        docker exec caddy wget -q -O /dev/null -T 5 "http://mcpsubstrates-website-theme:8000/health" 2>/dev/null && break; sleep 2
+    # Restart whatever before.Caddyfile routes to (the previous release), then restore its routes.
+    for c in $(grep -oE 'reverse_proxy [a-z0-9-]+:8000' "$stage/before.Caddyfile" | awk '{print $2}' | cut -d: -f1 | sort -u); do
+        docker start "$c" >/dev/null && echo "started $c"
+    done
+    for i in $(seq 1 30); do
+        docker exec caddy wget -q -O /dev/null -T 5 "http://$base_container:8000/health" 2>/dev/null && break; sleep 2
     done
     sleep 5
     reload "$stage/before.Caddyfile"
     sleep 2
     "${request[@]}" --fail "$base/health" >/dev/null
-    "${request[@]}" --fail -D - -o /dev/null "$base/dashboard" | tr -d '\r' | grep -qi '^x-iris-drive-picker: limited-opt-in'
+    "${request[@]}" --fail -o /dev/null "$base/dashboard"
     echo "ROLLED BACK to the previous containers and routes. The hub container is left running for diagnosis."
     ;;
 *) echo "unknown mode $mode"; exit 2 ;;
