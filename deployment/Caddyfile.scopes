@@ -1,0 +1,38 @@
+mcpsubstrates.uncletallest-productions.org {
+	@featureStart {
+		path /servers/iris/oauth/start
+		__START_METHOD__
+		__PILOT_QUERY__
+	}
+	@featureCallback {
+		path /servers/iris/oauth/callback
+		method GET
+		expression `{http.request.uri.query.state}.startsWith("iris2-")`
+	}
+	@legacyAuth path /authorize /login /request-access /register /token /revoke /.well-known/oauth-* /servers/iris/oauth/*
+	route {
+		handle @featureStart {
+			header X-Iris-Consent-Route scopes
+			reverse_proxy mcpsubstrates-scopes:8000 {
+				stream_close_delay 5m
+			}
+		}
+		handle @featureCallback {
+			header X-Iris-Consent-Route scopes
+			reverse_proxy mcpsubstrates-scopes:8000 {
+				stream_close_delay 5m
+			}
+		}
+		handle @legacyAuth {
+			reverse_proxy mcpsubstrates:8000 {
+				stream_close_delay 5m
+			}
+		}
+		handle {
+			header X-MCPSubstrates-Color __COLOR__
+			reverse_proxy __APP__:8000 {
+				stream_close_delay 5m
+			}
+		}
+	}
+}

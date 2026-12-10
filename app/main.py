@@ -17,13 +17,16 @@ from .database import get_db, init_db, MCPServer, UserServerToken, AccessRequest
 from .oauth import router as oauth_router, validate_token as _legacy_validate_token
 from .oauth_provider import MCPSubstratesOAuthProvider
 from .registry import (
+    can_access_server,
     load_servers, get_manager, get_enabled_server_names,
     enable_server_for_user, disable_server_for_user,
     set_user_token, delete_user_tokens, get_user_tokens, get_user_accounts,
-    get_server_info, get_server_extra,
+    get_server_info, get_server_extra, resolve_tool_tokens, tool_input_schema,
 )
 from .mcp_transport import create_mcp_app, get_root_auth_routes, start_mcp_transport, stop_mcp_transport
 from .google_oauth import router as google_oauth_router
+from .google_grants import find_google_token, verified_scopes
+from .google_scopes import FEATURE_SCOPES
 from .login import router as login_router
 
 # Configure logging
@@ -420,11 +423,11 @@ function renderServers(servers) {
       let accountsHtml = '';
       if (accounts.length > 0) {
         accountsHtml = '<div style="margin-bottom:.5rem">' +
-          accounts.map((a, i) =>
+          accounts.map(a =>
             '<div style="display:flex;align-items:center;gap:.5rem;margin-bottom:.25rem">' +
               '<span style="color:var(--green);font-size:.8rem">\\u2713</span>' +
               '<span style="font-size:.8rem;font-family:monospace;color:var(--text)">' + a + '</span>' +
-              (i === 0 ? '<span style="font-size:.65rem;background:var(--accent-dim);color:#fff;padding:.1rem .35rem;border-radius:8px;font-weight:600">default</span>' : '') +
+              (s.google_features ? googleFeatureButtons(a, s.google_features[a]) : '') +
               '<button class="set-btn" style="background:var(--red);font-size:.7rem;padding:.15rem .4rem" ' +
                 'onclick="disconnectAccount(\\'' + s.name + '\\',\\'' + a + '\\')">Disconnect</button>' +
             '</div>'
@@ -433,7 +436,7 @@ function renderServers(servers) {
       }
       const addBtn = '<button class="set-btn" style="background:#4285f4;padding:.35rem .8rem;font-size:.8rem" ' +
         'onclick="connectGoogle(\\'' + s.name + '\\')">' +
-        (accounts.length > 0 ? '+ Add another Google account' : '\\uD83D\\uDD11 Connect Google Drive') +
+        (accounts.length > 0 ? 'Connect or reconnect a Google account' : 'Connect a Google account') +
         '</button>';
       tokenSection = '<div class="token-section">' + accountsHtml + addBtn + '</div>' + tokenSection;
     }
@@ -467,6 +470,32 @@ async function toggleServer(name, on) {
     flash(name + ' ' + (on ? 'enabled' : 'disabled'), true);
   } catch (e) { flash(e.message, false); }
 }
+
+function googleFeatureButtons(account, connected) {
+  const granted = new Set(connected || []);
+  return Object.entries({ calendar_read: 'Calendar', photos_picker: 'Photos Picker' })
+    .map(([feature, label]) => granted.has(feature)
+      ? '<span class="token-status set">' + label + ' connected</span>'
+      : '<button type="button" class="set-btn" data-google-feature="' + feature +
+        '" data-google-account="' + encodeURIComponent(account) + '">Connect ' + label + '</button>')
+    .join('');
+}
+
+document.addEventListener('click', async event => {
+  const button = event.target.closest?.('button[data-google-feature]');
+  if (!button) return;
+  button.disabled = true;
+  try {
+    const result = await api('POST', '/servers/iris/oauth/start', {
+      feature: button.dataset.googleFeature,
+      account: decodeURIComponent(button.dataset.googleAccount)
+    });
+    window.location.href = result.authorization_url;
+  } catch (error) {
+    flash(error.message, false);
+    button.disabled = false;
+  }
+});
 
 function connectGoogle(serverName) {
   if (!TOKEN) { flash('Please log in first', false); return; }
@@ -502,7 +531,7 @@ async function setToken(server, key) {
   if (params.get('oauth_success')) {
     const email = params.get('google_email');
     window.history.replaceState({}, '', REDIRECT_URI);
-    setTimeout(() => flash('Google Drive connected' + (email ? ': ' + email : '') + '!', true), 500);
+    setTimeout(() => flash('Google account updated' + (email ? ': ' + email : '') + '!', true), 500);
   }
   if (params.get('oauth_error')) {
     const err = params.get('oauth_error');
@@ -623,7 +652,7 @@ async def shutdown_event():
 async def root():
     """Root endpoint — platform info."""
     manager = get_manager()
-    all_tools = manager.get_all_tools()
+    all_tools = [tool for tool in manager.get_all_tools() if can_access_server(tool.server_name)]
     server_counts = {}
     for t in all_tools:
         server_counts[t.server_name] = server_counts.get(t.server_name, 0) + 1
@@ -674,6 +703,8 @@ async def list_servers(
 
     servers = []
     for s in db_servers:
+        if not can_access_server(s.name, user):
+            continue
         tools = manager.get_tools_for_servers([s.name])
         entry = {
             "name": s.name,
@@ -697,6 +728,14 @@ async def list_servers(
             accounts = get_user_accounts(db, user, s.name)
             if accounts:
                 entry["connected_accounts"] = accounts
+                if s.name == "iris":
+                    entry["google_features"] = {}
+                    for account in accounts:
+                        token = find_google_token(db, user.id, account)
+                        scopes = verified_scopes(db, token)
+                        entry["google_features"][account] = [
+                            feature for feature, requested in FEATURE_SCOPES.items() if requested.issubset(scopes)
+                        ]
         servers.append(entry)
 
     return {"servers": servers}
@@ -714,7 +753,7 @@ async def enable_server(
         raise HTTPException(status_code=401, detail="Authentication required")
 
     info = get_server_info(db, server_name)
-    if not info:
+    if not info or not can_access_server(server_name, user):
         raise HTTPException(status_code=404, detail=f"Unknown server: {server_name}")
 
     enable_server_for_user(db, user, server_name)
@@ -733,7 +772,7 @@ async def disable_server(
         raise HTTPException(status_code=401, detail="Authentication required")
 
     info = get_server_info(db, server_name)
-    if not info:
+    if not info or not can_access_server(server_name, user):
         raise HTTPException(status_code=404, detail=f"Unknown server: {server_name}")
 
     disable_server_for_user(db, user, server_name)
@@ -752,6 +791,8 @@ async def set_server_token(
     if not user:
         raise HTTPException(status_code=401, detail="Authentication required")
 
+    if not can_access_server(server_name, user):
+        raise HTTPException(status_code=404, detail=f"Unknown server: {server_name}")
     body = await request.json()
     env_key = body.get("env_key")
     env_value = body.get("env_value")
@@ -778,6 +819,9 @@ async def delete_server_token(
     user = await validate_token_unified(authorization, db)
     if not user:
         raise HTTPException(status_code=401, detail="Authentication required")
+
+    if not can_access_server(server_name, user):
+        raise HTTPException(status_code=404, detail=f"Unknown server: {server_name}")
 
     # Check for account_label in query params (for per-account disconnect)
     account_label = request.query_params.get("account", None)
@@ -917,7 +961,7 @@ async def mcp_sse_endpoint(
             tool_schemas.append({
                 "name": t.name,
                 "description": t.description,
-                "inputSchema": t.input_schema,
+                "inputSchema": tool_input_schema(t),
             })
 
         return JSONResponse({
@@ -935,7 +979,7 @@ async def mcp_sse_endpoint(
 
         # Check user has access to this tool's server
         server_name = manager.get_server_for_tool(tool_name)
-        if not server_name:
+        if not server_name or not can_access_server(server_name, user):
             raise HTTPException(status_code=404, detail=f"Unknown tool: {tool_name}")
 
         enabled_names = get_enabled_server_names(db, user)
@@ -949,18 +993,10 @@ async def mcp_sse_endpoint(
         env_overrides = None
         db_server = db.query(MCPServer).filter(MCPServer.name == server_name).first()
         if db_server and db_server.token_policy == "user_provided":
-            # Multi-account: extract account param and use for token lookup
-            account_label = tool_arguments.pop("account", None)
-            user_tokens = get_user_tokens(db, user, server_name, account_label=account_label)
-            required_keys = [k.strip() for k in (db_server.token_env_keys or "").split(",") if k.strip()]
-            missing = [k for k in required_keys if k not in user_tokens]
-            if missing:
-                raise HTTPException(
-                    status_code=403,
-                    detail=f"Missing required tokens for '{server_name}': {missing}. "
-                           f"Set them via POST /servers/{server_name}/token or the dashboard.",
-                )
-            env_overrides = user_tokens
+            try:
+                env_overrides = resolve_tool_tokens(db, user, db_server, tool_name, tool_arguments)
+            except ValueError as exc:
+                raise HTTPException(status_code=403, detail=str(exc)) from exc
 
         logger.info(f"Routing {tool_name} -> {server_name}")
 

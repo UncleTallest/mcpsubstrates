@@ -41,7 +41,7 @@ from mcp.server.auth.provider import ProviderTokenVerifier
 import mcp.types as mcp_types
 
 from .database import get_db, SessionLocal, User, MCPServer as MCPServerModel
-from .registry import get_manager, get_enabled_server_names, get_user_tokens, get_user_accounts
+from .registry import can_access_server, get_manager, get_enabled_server_names, resolve_tool_tokens, tool_input_schema
 from .oauth_provider import MCPSubstratesOAuthProvider
 
 logger = logging.getLogger(__name__)
@@ -68,37 +68,12 @@ def _resolve_user_from_subject(db, subject: str | None) -> User | None:
     return db.query(User).filter(User.id == user_id).first()
 
 
-def _tool_takes_account(manager, server_name: str, tool_name: str) -> bool:
-    """True if this tool's input schema declares an `account` property.
-
-    That's the multi-account marker (iris today): the backend advertises
-    `account`, the hub consumes it to pick which stored token to inject.
-    Data-driven from the schema so a future multi-account server needs no
-    hub change.
-    """
-    for t in manager.get_tools_for_servers([server_name]):
-        if t.name == tool_name:
-            props = (t.input_schema or {}).get("properties", {}) or {}
-            return "account" in props
-    return False
-
-
 def _validate_arguments(manager, server_name: str, tool_name: str,
                         arguments: dict[str, Any]) -> str | None:
-    """Validate call arguments against the tool's advertised inputSchema.
-
-    Replaces the MCP SDK's built-in check (call_tool(validate_input=True)),
-    which runs BEFORE our handler. Iris lists `account` in `required`
-    (2026-09-11) so clients send it up front; left to the SDK, an omitted
-    account would fail with a generic "'account' is a required property" and
-    _missing_account_message -- the one that names the caller's connected
-    accounts -- would never fire. So the hub owns ordering: account check
-    first, then this. Validate the ORIGINAL arguments (account still present);
-    call_tool pops it before forwarding. Returns the error text, or None.
-    """
+    """Validate the original arguments after the hub checks account selection."""
     for t in manager.get_tools_for_servers([server_name]):
         if t.name == tool_name:
-            schema = t.input_schema or {}
+            schema = tool_input_schema(t) or {}
             if not schema:
                 return None
             try:
@@ -109,48 +84,13 @@ def _validate_arguments(manager, server_name: str, tool_name: str,
     return None
 
 
-def _missing_account_message(user: User, server_name: str, tool_name: str,
-                             accounts: list[str]) -> str:
-    """Explain the failure and hand the caller a concrete next call.
-
-    Operator policy (2026-09-11): a multi-account call with no `account`
-    ALWAYS fails -- even when only one account is connected -- so cognates
-    build the habit of naming it. Never guess: the old fallback (unlabeled
-    legacy token, else oldest-connected account) silently authenticated as
-    the wrong account, surfacing as invalid_grant or, worse, as a successful
-    write into someone else's Drive.
-    """
-    signed_in = user.email
-    head = (
-        f"Error: no 'account' given for {tool_name}. {server_name} calls must name the "
-        f"account explicitly -- the hub no longer guesses. You're signed in to "
-        f"MCPSubstrates as {signed_in}."
-    )
-    if not accounts:
-        return (
-            f"{head} You have no {server_name} accounts connected yet -- connect one at "
-            f"/dashboard, then re-run with account=\"<that account's email>\"."
-        )
-    listed = ", ".join(accounts)
-    own = next((a for a in accounts if a.lower() == (signed_in or "").lower()), None)
-    if own:
-        return (
-            f"{head} Connected {server_name} accounts: {listed}. If {own} is the right one, "
-            f"re-run with account=\"{own}\"; otherwise pass one of the others."
-        )
-    return (
-        f"{head} Connected {server_name} accounts: {listed} (your sign-in email isn't "
-        f"one of them). Re-run with account set to the one this call should use."
-    )
-
-
 def _build_mcp_server() -> MCPServer:
     """Build the low-level MCP Server with tool handlers that bridge to SubprocessManager."""
 
     server = MCPServer(
         name="MCPSubstrates",
         version="0.2.0",
-        instructions="MCP servers across substrates. Tools are namespaced by server (forgejo_, github_, obsidian_, iris_).",
+        instructions="MCP servers across substrates. Tools are namespaced by server.",
     )
 
     @server.list_tools()
@@ -162,12 +102,12 @@ def _build_mcp_server() -> MCPServer:
         if user and db:
             enabled_names = get_enabled_server_names(db, user)
         else:
-            # No auth — return all globally enabled tools (discovery)
+            # Anonymous discovery lists only the public catalog.
             if db:
                 enabled_names = [
                     s.name for s in db.query(MCPServerModel).filter(
                         MCPServerModel.enabled == True
-                    ).all()
+                    ).all() if can_access_server(s.name)
                 ]
             else:
                 enabled_names = []
@@ -177,7 +117,7 @@ def _build_mcp_server() -> MCPServer:
             mcp_types.Tool(
                 name=t.name,
                 description=t.description,
-                inputSchema=t.input_schema,
+                inputSchema=tool_input_schema(t),
             )
             for t in tools
         ]
@@ -196,7 +136,7 @@ def _build_mcp_server() -> MCPServer:
             return [mcp_types.TextContent(type="text", text="Error: Authentication required")]
 
         server_name = manager.get_server_for_tool(name)
-        if not server_name:
+        if not server_name or not can_access_server(server_name, user):
             return [mcp_types.TextContent(type="text", text=f"Error: Unknown tool: {name}")]
 
         enabled_names = get_enabled_server_names(db, user)
@@ -210,28 +150,10 @@ def _build_mcp_server() -> MCPServer:
         env_overrides = None
         db_server = db.query(MCPServerModel).filter(MCPServerModel.name == server_name).first()
         if db_server and db_server.token_policy == "user_provided":
-            # Multi-account: extract account param (e.g. Google email for iris)
-            # and use it for token lookup. Strip it from arguments before forwarding
-            # to the subprocess — the backend server doesn't know about accounts.
-            account_label = arguments.pop("account", None)
-            if isinstance(account_label, str):
-                account_label = account_label.strip() or None
-            if account_label is None and _tool_takes_account(manager, server_name, name):
-                accounts = get_user_accounts(db, user, server_name)
-                return [mcp_types.TextContent(
-                    type="text",
-                    text=_missing_account_message(user, server_name, name, accounts),
-                )]
-            user_tokens = get_user_tokens(db, user, server_name, account_label=account_label)
-            required_keys = [k.strip() for k in (db_server.token_env_keys or "").split(",") if k.strip()]
-            missing = [k for k in required_keys if k not in user_tokens]
-            if missing:
-                return [mcp_types.TextContent(
-                    type="text",
-                    text=f"Error: Missing required tokens for '{server_name}': {missing}. "
-                         f"Set them via the dashboard at /dashboard.",
-                )]
-            env_overrides = user_tokens
+            try:
+                env_overrides = resolve_tool_tokens(db, user, db_server, name, arguments)
+            except ValueError as exc:
+                return [mcp_types.TextContent(type="text", text=f"Error: {exc}")]
 
         validation_error = _validate_arguments(manager, server_name, name, original_arguments)
         if validation_error:

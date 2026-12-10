@@ -20,14 +20,21 @@ import os
 import secrets
 import time
 import logging
+import httpx
 from urllib.parse import urlencode
 
-from fastapi import APIRouter, Request, HTTPException, Depends, Query
+from fastapi import APIRouter, Request, HTTPException, Depends, Header, Query
 from fastapi.responses import RedirectResponse
 from sqlalchemy.orm import Session
+from sqlalchemy.exc import SQLAlchemyError
+from pydantic import BaseModel
 
 from .database import get_db, User, OAuthAccessToken
-from .registry import set_user_token
+from .google_grants import (
+    FEATURE_STATE_PREFIX, consume_feature_state, find_google_token,
+    refresh_token_value, save_verified_grant, store_feature_state, verified_scopes,
+)
+from .google_scopes import FEATURE_SCOPES, granted_scopes, request_scopes, required_offline_scopes
 
 logger = logging.getLogger(__name__)
 
@@ -40,17 +47,6 @@ _pending_auths: dict[str, dict] = {}
 GOOGLE_AUTH_URL = "https://accounts.google.com/o/oauth2/v2/auth"
 GOOGLE_TOKEN_URL = "https://oauth2.googleapis.com/token"
 GOOGLE_USERINFO_URL = "https://www.googleapis.com/oauth2/v2/userinfo"
-# 2026-09-11: added auth/spreadsheets for the Iris Sheets backend (originally
-# added 2026-08-28, lost to a file-rollback -- see iris's backends/types.ts
-# header). Enabling the Sheets API in the Cloud project isn't enough on its
-# own -- this scope also has to be requested at consent, or Sheets calls 400.
-# Existing connected accounts need to re-run /servers/iris/oauth/start to
-# pick this up; it won't retroactively apply to already-issued tokens.
-GOOGLE_SCOPES = [
-    "https://www.googleapis.com/auth/drive",
-    "https://www.googleapis.com/auth/spreadsheets",
-    "https://www.googleapis.com/auth/userinfo.email",
-]
 
 
 def _get_redirect_uri(request: Request) -> str:
@@ -112,6 +108,30 @@ async def start_google_oauth(
     Called from the dashboard JS with the user's bearer token as a query param
     (since the redirect to Google can't carry an Authorization header).
     """
+    return prepare_google_consent(request, token, db)
+
+
+class GoogleConsentRequest(BaseModel):
+    feature: str
+    account: str
+
+
+@router.post("/start")
+async def start_google_feature(
+    request: Request,
+    consent: GoogleConsentRequest,
+    authorization: str = Header(""),
+    db: Session = Depends(get_db),
+):
+    scheme, _, token = authorization.partition(" ")
+    if scheme.lower() != "bearer" or not token:
+        raise HTTPException(status_code=401, detail="Authentication required")
+    redirect = prepare_google_consent(request, token, db, consent.feature, consent.account)
+    return {"authorization_url": redirect.headers["location"]}
+
+
+def prepare_google_consent(request: Request, token: str, db: Session,
+                           feature: str | None = None, account: str | None = None):
     client_id = os.getenv("GOOGLE_CLIENT_ID")
     if not client_id:
         raise HTTPException(status_code=500, detail="GOOGLE_CLIENT_ID not configured on server")
@@ -121,10 +141,22 @@ async def start_google_oauth(
     if not user:
         raise HTTPException(status_code=401, detail="Invalid or expired token")
 
-    # Create a nonce to track this auth attempt
-    _cleanup_expired()
-    nonce = secrets.token_urlsafe(32)
-    _pending_auths[nonce] = {"user_id": user.id, "created_at": time.time()}
+    if feature is not None and feature not in FEATURE_SCOPES:
+        raise HTTPException(status_code=400, detail="Unknown Google feature")
+    if feature and not account:
+        raise HTTPException(status_code=400, detail="Choose a connected Google account")
+    if account:
+        linked = find_google_token(db, user.id, account.strip())
+        if linked is None:
+            raise HTTPException(status_code=404, detail="Google account is not connected")
+        account = linked.account_label
+
+    if request.query_params.get("release_check") == "1" and not user.is_admin:
+        raise HTTPException(status_code=403, detail="Deployment verification requires an admin")
+
+    # Versioned state keeps new reconnects on this service while callbacks
+    # from the previous authorization service finish on their original route.
+    nonce = store_feature_state(db, user.id, feature or "base_connect", account or "")
 
     redirect_uri = _get_redirect_uri(request)
 
@@ -132,11 +164,15 @@ async def start_google_oauth(
         "client_id": client_id,
         "redirect_uri": redirect_uri,
         "response_type": "code",
-        "scope": " ".join(GOOGLE_SCOPES),
+        "scope": " ".join(sorted(request_scopes(feature))),
         "access_type": "offline",
-        "prompt": "consent",  # Force consent to always get refresh_token
+        "include_granted_scopes": "true",
+        "prompt": "select_account" if feature else "consent",
         "state": nonce,
     }
+
+    if account:
+        params["login_hint"] = account
 
     google_url = f"{GOOGLE_AUTH_URL}?{urlencode(params)}"
     logger.info(f"Starting Google OAuth for user {user.email} (nonce={nonce[:8]}...)")
@@ -157,19 +193,20 @@ async def google_oauth_callback(
     """
     dashboard_url = _get_dashboard_url(request)
 
-    if error:
-        logger.warning(f"Google OAuth error: {error}")
-        return RedirectResponse(url=f"{dashboard_url}?oauth_error={error}")
-
-    if not code or not state:
+    if not state or (not code and not error):
         return RedirectResponse(url=f"{dashboard_url}?oauth_error=missing_params")
 
     # Look up the pending auth
-    pending = _pending_auths.pop(state, None)
+    pending = (consume_feature_state(db, state) if state.startswith(FEATURE_STATE_PREFIX)
+               else _pending_auths.pop(state, None))
     if not pending:
         return RedirectResponse(url=f"{dashboard_url}?oauth_error=invalid_state")
 
-    if time.time() - pending["created_at"] > 600:
+    if error:
+        detail = urlencode({"oauth_error": "access_denied" if error == "access_denied" else "google_consent_failed"})
+        return RedirectResponse(url=f"{dashboard_url}?{detail}")
+
+    if "created_at" in pending and time.time() - pending["created_at"] > 600:
         return RedirectResponse(url=f"{dashboard_url}?oauth_error=expired")
 
     user = db.query(User).filter(User.id == pending["user_id"]).first()
@@ -181,7 +218,6 @@ async def google_oauth_callback(
     client_secret = os.getenv("GOOGLE_CLIENT_SECRET")
     redirect_uri = _get_redirect_uri(request)
 
-    import httpx
     async with httpx.AsyncClient() as client:
         resp = await client.post(GOOGLE_TOKEN_URL, data={
             "code": code,
@@ -201,34 +237,52 @@ async def google_oauth_callback(
     refresh_token = tokens.get("refresh_token")
     access_token = tokens.get("access_token")
 
-    if not refresh_token:
-        logger.error("Google did not return a refresh_token — user may have already authorized without prompt=consent")
-        return RedirectResponse(url=f"{dashboard_url}?oauth_error=no_refresh_token")
+    if not access_token:
+        return RedirectResponse(url=f"{dashboard_url}?oauth_error=no_access_token")
 
-    # Fetch the Google account's email to use as account_label
-    google_email = None
-    if access_token:
-        async with httpx.AsyncClient() as client2:
-            userinfo_resp = await client2.get(
-                GOOGLE_USERINFO_URL,
-                headers={"Authorization": f"Bearer {access_token}"},
-            )
-            if userinfo_resp.status_code == 200:
-                google_email = userinfo_resp.json().get("email")
-                logger.info(f"Google account email: {google_email}")
-
-    if not google_email:
-        logger.warning("Could not fetch Google email — storing token without account_label")
-
-    # Store GOOGLE_REFRESH_TOKEN as a UserServerToken for iris,
-    # keyed by the Google account email so multiple accounts coexist
     try:
-        set_user_token(db, user, "iris", "GOOGLE_REFRESH_TOKEN", refresh_token,
-                       account_label=google_email)
-    except ValueError as e:
-        logger.error(f"Failed to store token: {e}")
-        return RedirectResponse(url=f"{dashboard_url}?oauth_error=storage_failed")
+        async with httpx.AsyncClient(timeout=15) as client:
+            info = await client.get(GOOGLE_USERINFO_URL, headers={"Authorization": f"Bearer {access_token}"})
+            if info.status_code != 200:
+                return RedirectResponse(url=f"{dashboard_url}?oauth_error=unverified_google_account")
+            identity = info.json()
+            google_email = identity.get("email")
+            if not isinstance(google_email, str) or not google_email or identity.get("verified_email") is not True:
+                return RedirectResponse(url=f"{dashboard_url}?oauth_error=unverified_google_account")
 
-    label = google_email or "unknown"
-    logger.info(f"Google Drive connected for {user.email} (Google account: {label})")
-    return RedirectResponse(url=f"{dashboard_url}?oauth_success=google_drive&google_email={label}")
+            target = pending.get("account")
+            if target and target.casefold() != google_email.casefold():
+                return RedirectResponse(url=f"{dashboard_url}?oauth_error=wrong_google_account")
+
+            existing = find_google_token(db, user.id, google_email)
+            if target and existing is None:
+                return RedirectResponse(url=f"{dashboard_url}?oauth_error=account_disconnected")
+            expected_token = existing.env_value if existing else None
+            required = required_offline_scopes(pending.get("feature"), verified_scopes(db, existing))
+            grants = granted_scopes(tokens)
+            if not required.issubset(grants):
+                return RedirectResponse(url=f"{dashboard_url}?oauth_error=scopes_not_granted")
+
+            if not refresh_token:
+                if existing is None:
+                    return RedirectResponse(url=f"{dashboard_url}?oauth_error=no_refresh_token")
+                # A one-time code can grant a scope without upgrading the stored
+                # offline credential. Ask Google what the stored credential can refresh.
+                payload = {
+                    "grant_type": "refresh_token", "refresh_token": refresh_token_value(existing),
+                    "client_id": client_id, "client_secret": client_secret,
+                }
+                refreshed = await client.post(GOOGLE_TOKEN_URL, data=payload)
+                refresh_result = refreshed.json() if refreshed.status_code == 200 else {}
+                grants = granted_scopes(refresh_result) if refresh_result.get("access_token") else frozenset()
+                if not required.issubset(grants):
+                    return RedirectResponse(url=f"{dashboard_url}?oauth_error=offline_scope_not_granted")
+
+            save_verified_grant(db, user.id, google_email, existing, expected_token, refresh_token, grants)
+    except (ValueError, SQLAlchemyError, httpx.RequestError):
+        db.rollback()
+        logger.warning("Google OAuth could not verify or store the account grant")
+        return RedirectResponse(url=f"{dashboard_url}?oauth_error=storage_or_provider_failed")
+
+    params = urlencode({"oauth_success": "google_drive", "google_email": google_email})
+    return RedirectResponse(url=f"{dashboard_url}?{params}")

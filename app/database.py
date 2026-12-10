@@ -162,6 +162,28 @@ class UserServerToken(Base):
     server = relationship("MCPServer", back_populates="user_tokens")
 
 
+
+class GoogleFeatureConsent(Base):
+    """Short-lived one-use OAuth state for account-specific feature consent."""
+    __tablename__ = "google_feature_consents"
+
+    state_digest = Column(String(64), primary_key=True)
+    user_id = Column(Integer, ForeignKey("users.id", ondelete="CASCADE"), nullable=False)
+    feature = Column(String, nullable=False)
+    account = Column(String, nullable=False)
+    expires_at = Column(Integer, nullable=False, index=True)
+
+
+class GoogleAccountGrant(Base):
+    """Verified offline scopes for the exact encrypted version of an Iris token."""
+    __tablename__ = "google_account_grants"
+
+    token_id = Column(Integer, ForeignKey("user_server_tokens.id", ondelete="CASCADE"), primary_key=True)
+    token_fingerprint = Column(String(64), nullable=False)
+    scopes = Column(Text, nullable=False)
+    verified_at = Column(DateTime, nullable=False, default=datetime.utcnow)
+
+
 class OAuthToken(Base):
     """OAuth access/refresh tokens (legacy — kept for dashboard compat)"""
     __tablename__ = "oauth_tokens"

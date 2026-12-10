@@ -1,0 +1,29 @@
+name: mcpsubstrates-blue-policy-live
+
+services:
+  blue:
+    container_name: mcpsubstrates-blue-policy
+    image: ${MCP_BLUE_IMAGE:?set the rehearsed image}
+    pull_policy: never
+    restart: unless-stopped
+    env_file:
+      - ${MCP_BLUE_APP_ENV:?set the live environment file}
+    environment:
+      MCP_TRUSTED_PILOT_EMAILS: ${MCP_TRUSTED_PILOT_EMAILS:-}
+      DATABASE_URL: sqlite:////data/mcpsubstrates.db
+    mem_limit: 320m
+    memswap_limit: 384m
+    cpus: 0.50
+    volumes:
+      - live_data:/data
+    networks:
+      - ingress
+
+volumes:
+  live_data:
+    external: true
+    name: ${MCP_LIVE_VOLUME:?set the actual deployed database volume}
+networks:
+  ingress:
+    external: true
+    name: ${MCP_LIVE_NETWORK:?set the existing Caddy network}

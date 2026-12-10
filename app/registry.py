@@ -17,7 +17,7 @@ from typing import Optional
 from sqlalchemy.orm import Session
 
 from .database import MCPServer, UserServer, UserServerToken, User, encrypt_token, decrypt_token
-from .subprocess_manager import SubprocessManager, ServerConfig
+from .subprocess_manager import DiscoveredTool, SubprocessManager, ServerConfig
 
 logger = logging.getLogger(__name__)
 
@@ -112,7 +112,7 @@ def load_servers(db: Session, config_path: Optional[str] = None) -> SubprocessMa
         auto_enable = entry.get("auto_enable", True)
         restricted = entry.get("restricted", False)
 
-        extra = _server_extra.get(name, {})
+        extra = {"require_account": True} if entry.get("require_account") else {}
         if entry.get("oauth_provider"):
             extra["oauth_provider"] = entry["oauth_provider"]
         if auto_enable is False:
@@ -121,6 +121,8 @@ def load_servers(db: Session, config_path: Optional[str] = None) -> SubprocessMa
             extra["restricted"] = True
         if extra:
             _server_extra[name] = extra
+        else:
+            _server_extra.pop(name, None)
 
         if backend_type == "remote":
             # Remote backend — register with URL, no command
@@ -178,13 +180,28 @@ def load_servers(db: Session, config_path: Optional[str] = None) -> SubprocessMa
     return _manager
 
 
+PUBLIC_SERVERS = frozenset({"iris", "github"})
+
+
+def can_access_server(server_name: str, user: User | None = None) -> bool:
+    if server_name in PUBLIC_SERVERS:
+        return True
+    if user is None:
+        return False
+    if user.is_admin:
+        return True
+    trusted = {email.strip().casefold() for email in
+               os.getenv("MCP_TRUSTED_PILOT_EMAILS", "").split(",") if email.strip()}
+    return user.email.casefold() in trusted
+
+
 def get_enabled_servers(db: Session, user: User) -> list[MCPServer]:
     """Get all enabled servers for a user."""
     user_servers = db.query(UserServer).filter(
         UserServer.user_id == user.id,
         UserServer.enabled == True
     ).all()
-    return [us.server for us in user_servers if us.server.enabled]
+    return [us.server for us in user_servers if us.server.enabled and can_access_server(us.server.name, user)]
 
 
 def get_enabled_server_names(db: Session, user: User) -> list[str]:
@@ -197,7 +214,7 @@ def get_enabled_server_names(db: Session, user: User) -> list[str]:
     all_enabled = db.query(MCPServer).filter(MCPServer.enabled == True).all()
     return [
         s.name for s in all_enabled
-        if _server_extra.get(s.name, {}).get("restricted") is not True
+        if can_access_server(s.name, user) and _server_extra.get(s.name, {}).get("restricted") is not True
     ]
 
 
@@ -367,6 +384,75 @@ def get_user_accounts(db: Session, user: User, server_name: str) -> list[str]:
         UserServerToken.account_label != None,
     ).order_by(UserServerToken.created_at).distinct().all()
     return [t[0] for t in tokens]
+
+
+def tool_input_schema(tool: DiscoveredTool) -> dict:
+    """Publish the hub's account requirement even if the backend omits it."""
+    schema = tool.input_schema or {}
+    if not get_server_extra(tool.server_name).get("require_account"):
+        return schema
+
+    properties = dict(schema.get("properties", {}))
+    properties["account"] = {
+        "type": "string",
+        "description": "Connected account email or an unambiguous local part followed by @ (e.g. work@).",
+    }
+    return {
+        **schema,
+        "type": "object",
+        "properties": properties,
+        "required": list(dict.fromkeys([*schema.get("required", []), "account"])),
+    }
+
+
+def resolve_tool_tokens(db: Session, user: User, server: MCPServer, tool_name: str,
+                        arguments: dict) -> dict[str, str]:
+    """Consume the hub's account selector and obtain credentials for this call."""
+    selector = arguments.pop("account", None)
+    if isinstance(selector, str):
+        selector = selector.strip() or None
+
+    requires_account = get_server_extra(server.name).get("require_account")
+    if not requires_account:
+        # Honor the schema marker used by older configurations.
+        requires_account = any(
+            tool.name == tool_name and "account" in ((tool.input_schema or {}).get("properties") or {})
+            for tool in get_manager().get_tools_for_servers([server.name])
+        )
+
+    if requires_account:
+        accounts = get_user_accounts(db, user, server.name)
+        choices = (
+            f"Connected accounts: {', '.join(accounts)}. Pass the intended email or a unique local part followed by @."
+            if accounts else f"No {server.name} accounts are connected. Connect one at /dashboard."
+        )
+        if selector is None:
+            raise ValueError(f"Missing 'account' for {tool_name}. {choices}")
+        if not isinstance(selector, str):
+            raise ValueError(f"'account' must be a string. {choices}")
+
+        value = selector.casefold()
+        if value.endswith("@") and value.count("@") == 1 and len(value) > 1:
+            matches = [
+                label for label in accounts
+                if "@" in label and label.rsplit("@", 1)[0].casefold() == value[:-1]
+            ]
+        else:
+            matches = [label for label in accounts if label.casefold() == value]
+
+        if not matches:
+            raise ValueError(f"Unknown account selector for {tool_name}. {choices}")
+        if len(matches) > 1:
+            raise ValueError(f"Ambiguous account selector for {tool_name}. Matching accounts: {', '.join(matches)}.")
+        selector = matches[0]
+
+    tokens = get_user_tokens(db, user, server.name, account_label=selector)
+    required = [key.strip() for key in (server.token_env_keys or "").split(",") if key.strip()]
+    missing = [key for key in required if not tokens.get(key)]
+    if missing:
+        account = f" for account {selector}" if requires_account else ""
+        raise ValueError(f"Missing required tokens for {server.name}{account}: {', '.join(missing)}. See /dashboard.")
+    return tokens
 
 
 def get_server_extra(server_name: str) -> dict:

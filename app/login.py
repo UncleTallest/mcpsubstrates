@@ -332,7 +332,7 @@ async def login_submit(request: Request, db: Session = Depends(get_db)):
     if not pending:
         return error(
             "Authorization session expired or invalid. "
-            "Please close this tab and try connecting again from Claude."
+            "Close this tab and start a new connection from the app you were using."
         )
 
     # --- Register path ---

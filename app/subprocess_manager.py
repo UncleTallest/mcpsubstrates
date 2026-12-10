@@ -31,6 +31,10 @@ logger = logging.getLogger(__name__)
 DISCOVERY_TIMEOUT = float(os.getenv("MCP_DISCOVERY_TIMEOUT", "10"))
 # How long to wait for a tool call response
 CALL_TIMEOUT = float(os.getenv("MCP_CALL_TIMEOUT", "30"))
+
+# Bound an entire newline-delimited JSON-RPC message, including its envelope.
+STDIO_FRAME_LIMIT = 2 * 1024 * 1024
+
 # How long to wait for remote backend HTTP calls
 REMOTE_TIMEOUT = float(os.getenv("MCP_REMOTE_TIMEOUT", "30"))
 
@@ -237,8 +241,9 @@ class SubprocessManager:
             *config.command,
             stdin=asyncio.subprocess.PIPE,
             stdout=asyncio.subprocess.PIPE,
-            stderr=asyncio.subprocess.PIPE,
+            stderr=asyncio.subprocess.DEVNULL,
             env=env,
+            limit=STDIO_FRAME_LIMIT,
         )
 
         try:
@@ -273,7 +278,7 @@ class SubprocessManager:
                 await asyncio.wait_for(proc.wait(), timeout=3)
             except asyncio.TimeoutError:
                 proc.kill()
-                await proc.wait()
+                await proc.communicate()
 
     async def call_tool(
         self,
@@ -393,8 +398,9 @@ class SubprocessManager:
             *config.command,
             stdin=asyncio.subprocess.PIPE,
             stdout=asyncio.subprocess.PIPE,
-            stderr=asyncio.subprocess.PIPE,
+            stderr=asyncio.subprocess.DEVNULL,
             env=env,
+            limit=STDIO_FRAME_LIMIT,
         )
 
         try:
@@ -424,7 +430,7 @@ class SubprocessManager:
                 await asyncio.wait_for(proc.wait(), timeout=3)
             except asyncio.TimeoutError:
                 proc.kill()
-                await proc.wait()
+                await proc.communicate()
 
     async def _jsonrpc_call(
         self,
@@ -444,9 +450,17 @@ class SubprocessManager:
         proc.stdin.write((msg + "\n").encode())
         await proc.stdin.drain()
 
-        line = await asyncio.wait_for(proc.stdout.readline(), timeout=timeout)
-        if not line:
-            raise RuntimeError(f"Empty response for {method}")
+        try:
+            line = await asyncio.wait_for(proc.stdout.readuntil(b"\n"), timeout=timeout)
+        except asyncio.LimitOverrunError as exc:
+            raise RuntimeError(
+                f"Subprocess response for {method} exceeds the {STDIO_FRAME_LIMIT}-byte MCP frame limit"
+            ) from exc
+        except asyncio.IncompleteReadError as exc:
+            detail = "Incomplete" if exc.partial else "Empty"
+            raise RuntimeError(f"{detail} subprocess response for {method}") from exc
+        except asyncio.TimeoutError as exc:
+            raise RuntimeError(f"Timed out waiting {timeout:g}s for subprocess response to {method}") from exc
         return json.loads(line.decode())
 
     async def _jsonrpc_notify(self, proc: asyncio.subprocess.Process, method: str):

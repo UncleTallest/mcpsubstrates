@@ -1,0 +1,19 @@
+name: mcpsubstrates-green-check
+
+services:
+  green:
+    image: ${MCP_GREEN_IMAGE:?set the candidate image}
+    pull_policy: never
+    restart: "no"
+    mem_limit: 320m
+    memswap_limit: 384m
+    cpus: 0.50
+    env_file:
+      - ${MCP_GREEN_APP_ENV:?set the application env file}
+    environment:
+      MCP_TRUSTED_PILOT_EMAILS: ${MCP_TRUSTED_PILOT_EMAILS:-}
+      DATABASE_URL: sqlite:////data/mcpsubstrates.db
+    volumes:
+      - type: bind
+        source: ${MCP_GREEN_DATA:?set the private candidate data directory}
+        target: /data

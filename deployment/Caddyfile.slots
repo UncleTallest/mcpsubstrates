@@ -1,0 +1,15 @@
+mcpsubstrates.uncletallest-productions.org {
+	@blueAuth path /authorize /login /request-access /register /token /revoke /.well-known/oauth-* /servers/iris/oauth/*
+	handle @blueAuth {
+		reverse_proxy mcpsubstrates:8000 {
+			stream_close_delay 5m
+		}
+	}
+
+	handle {
+		header X-MCPSubstrates-Color __APP_COLOR__
+		reverse_proxy __APP_UPSTREAM__:8000 {
+			stream_close_delay 5m
+		}
+	}
+}

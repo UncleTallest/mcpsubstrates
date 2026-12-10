@@ -46,7 +46,8 @@
     {
       "name": "iris",
       "display_name": "Iris",
-      "description": "Google Drive write/read/manage via MCP gateway (7 tools)",
+      "description": "Google Drive and Sheets via MCP gateway",
+      "require_account": true,
       "command": ["node", "iris/dist/index.js"],
       "tools_prefix": "iris_",
       "token_policy": "user_provided",

@@ -3,29 +3,40 @@ author: Vector (Dom1)
 copyright: © 2026 Jerry Jackson. All rights reserved.
 version: v0.2.0
 created: 2026-03-18
-last_updated: 2026-07-10
+last_updated: 2026-12-08
 status: active
 catalog_priority: medium
-catalog_desc: MCPSubstrates README. Production-ready MCP hosting platform with OAuth. Fronts Argus and future integrations at mcp.uncletallest.productions.
+catalog_desc: MCPSubstrates overview and entry point for server setup, testing, and production readiness.
 ---
 # MCPSubstrates
 
 **MCP servers across substrates**
 
-MCPSubstrates is a production-ready hosting platform for Model Context Protocol (MCP) servers. Built by [UncleTallest](https://github.com/UncleTallest), it provides secure OAuth-based access to tools like Argus (filesystem access) and future integrations for Claude and other AI assistants.
+MCPSubstrates hosts Model Context Protocol (MCP) servers behind one authenticated connector. Users sign in to the hub and connect the accounts needed for each service.
 
-## Platform URL
+## Connect
 
-**Production:** `https://mcp.uncletallest.productions`
+- [MCP connector](https://mcpsubstrates.uncletallest-productions.org/mcp)
+- [Account dashboard](https://mcpsubstrates.uncletallest-productions.org/dashboard)
 
-## Hosted Servers
+## Configured servers
 
-- **Argus** - Secure filesystem access for Claude
+Each guide covers credentials, a read-only smoke test, and rollout checks.
+
+| Server | Tools |
+|---|---|
+| [Iris](docs/servers/iris.md) | Google Drive and Sheets |
+| [Forgejo](docs/servers/forgejo.md) | Forgejo and Gitea repositories |
+| [GitHub](docs/servers/github.md) | GitHub repositories |
+| [Obsidian](docs/servers/obsidian.md) | Vaults via the Obsidian Local REST API |
+| [Argus](docs/servers/argus.md) | Restricted filesystem access |
+
+Use the [testing and production guide](docs/TESTING-TO-PRODUCTION.md) for tester enrollment and release verification.
 
 ## Features
 
 - OAuth 2.0 authentication
-- SSE (Server-Sent Events) transport
+- MCP Streamable HTTP transport
 - Multi-server proxy architecture
 - Per-user server enablement
 - Production HTTPS hosting
@@ -36,7 +47,7 @@ MCPSubstrates acts as a proxy server that routes tool calls to appropriate MCP s
 
 ```
 Claude.ai
-  ↓ [Custom connector: https://mcp.uncletallest.productions/sse]
+  ↓ [Custom connector: https://mcpsubstrates.uncletallest-productions.org/mcp]
   ↓ [OAuth authenticated]
 MCPSubstrates Proxy
   ↓ [Routes tool call based on prefix]
@@ -45,6 +56,12 @@ Individual MCP Server
   ↓ [Executes operation]
   ↓ [Returns result]
 ```
+
+## Iris account selection
+
+For each Iris call, set `account` to the connected Google email. If the deployed hub
+advertises shorthand, a unique local part like `work@` also works. The
+[Iris guide](docs/servers/iris.md) covers connecting, reconnecting, and read-only checks.
 
 ## For Developers: Host Your MCP Server
 
@@ -105,7 +122,7 @@ DEBUG=true
 
 ## Deployment
 
-See [docs/DEPLOYMENT.md](docs/DEPLOYMENT.md) for production deployment instructions.
+See [testing and production readiness](docs/TESTING-TO-PRODUCTION.md#verify-each-release) for release checks, [deploy.sh](deploy.sh) for host setup, and [stage-and-deploy.sh](stage-and-deploy.sh) for staging.
 
 ## License
 
