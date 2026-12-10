@@ -30,6 +30,7 @@ from .google_grants import find_google_token, verified_scopes
 from .google_scopes import FEATURE_SCOPES
 from .login import router as login_router
 from .iris_picker import router as iris_picker_router
+from .oauth_metadata_fix import IssuerSlashMiddleware
 
 # Configure logging
 logging.basicConfig(level=logging.INFO)
@@ -111,6 +112,9 @@ app.mount("/mcp", create_mcp_app())
 # Claude discovers these via /.well-known/* (RFC 8414, RFC 9728)
 for route in get_root_auth_routes():
     app.routes.insert(0, route)
+
+# Issuer without the trailing slash Pydantic adds (RFC 8414 3.3; Gemini). See app/oauth_metadata_fix.py
+app.add_middleware(IssuerSlashMiddleware)
 
 
 # --- Middleware to rewrite /mcp -> /mcp/ internally (avoids 307 redirect) ---

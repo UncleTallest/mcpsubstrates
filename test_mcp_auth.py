@@ -26,4 +26,11 @@ a = c.get("/authorize", params={"response_type": "code", "client_id": cid, "redi
                                 "resource": "https://mcpsubstrates.uncletallest-productions.org/mcp"}, follow_redirects=False)
 print(a.status_code, a.headers.get("location", "")[:90])
 assert a.status_code in (302, 307) and "error=" not in a.headers["location"]
+for path in ("/.well-known/oauth-authorization-server", "/.well-known/oauth-protected-resource/mcp"):
+    d = c.get(path).json()
+    print(path, d.get("issuer"), d.get("authorization_servers"), d.get("resource"))
+    assert not str(d.get("issuer", "x")).endswith("/")
+    assert all(not u.endswith("/") for u in d.get("authorization_servers", []))
+md = c.get("/.well-known/oauth-authorization-server").json()
+assert md["token_endpoint"].endswith("/token") and md["registration_endpoint"].endswith("/register")
 print("MCP-AUTH-OK")
