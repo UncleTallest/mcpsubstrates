@@ -8,8 +8,16 @@ The hub already relays every Iris call. After a successful create, this adds the
 (`PreparedDriveSet`) of each *other* account under the same login that is on limited Drive access. The dashboard's
 existing "Choose prepared files" button then offers it in Google's picker, 100 at a time. Nothing here may ever break
 a tool call: failures are logged and swallowed.
+
+The picker only shows files the account can already see, so an item is queued only for the accounts it is shared
+with: we read the new item's permissions (inherited folder sharing included) with the creating account's own access.
+Anyone-with-the-link sharing counts for everyone, domain sharing for accounts in that domain. Access through a Google
+group is not visible here and is missed; "Dismiss waiting" covers the rare file that never appears. If the
+permissions can't be read at all, the item is queued for every limited account (the earlier behaviour).
 """
 import json
+
+import httpx
 import logging
 import re
 from datetime import datetime
@@ -18,7 +26,8 @@ from sqlalchemy.orm import Session
 
 from .database import PreparedDriveSet, User
 from .google_grants import find_google_token, verified_scopes
-from .limited_drive import is_limited
+from .limited_drive import DRIVE_FILE, is_limited
+from .prepared_sets import DRIVE, DRIVE_API, mint_access_token
 from .registry import get_user_accounts
 
 logger = logging.getLogger(__name__)
@@ -65,14 +74,52 @@ def _matching_account(accounts: list[str], selector) -> str | None:
     return matches[0] if len(matches) == 1 else None
 
 
-def queue_for_siblings(db: Session, user: User, creator: str, item_id: str) -> list[str]:
-    """Add item_id to the prepared list of every other limited account of this login. Returns those accounts."""
+def shared_with(permissions: list[dict], account: str) -> bool:
+    """Whether these Drive permissions let `account` see the item (groups are not resolved)."""
+    email = account.casefold()
+    for perm in permissions:
+        kind = perm.get("type")
+        if kind == "anyone":
+            return True
+        if kind == "user" and (perm.get("emailAddress") or "").casefold() == email:
+            return True
+        if kind == "domain" and email.endswith("@" + (perm.get("domain") or "").casefold()):
+            return True
+    return False
+
+
+async def item_permissions(db: Session, user: User, creator: str, item_id: str) -> list[dict] | None:
+    """The new item's permissions, read with the creating account's access; None if they can't be read."""
+    grant = find_google_token(db, user.id, creator)
+    if grant is None:
+        return None
+    scope = DRIVE if DRIVE in verified_scopes(db, grant) else DRIVE_FILE
+    try:
+        async with httpx.AsyncClient(timeout=10) as client:
+            token = await mint_access_token(client, grant, scope)
+            response = await client.get(f"{DRIVE_API}/{item_id}", headers={"Authorization": f"Bearer {token}"},
+                                        params={"fields": "permissions(type,emailAddress,domain)",
+                                                "supportsAllDrives": "true"})
+    except Exception:                                      # noqa: BLE001 -- network or refresh trouble
+        logger.warning("shared files: could not read permissions of a new item", exc_info=True)
+        return None
+    if response.status_code != 200 or "permissions" not in response.json():
+        logger.warning("shared files: permissions unreadable (HTTP %s)", response.status_code)
+        return None
+    return response.json()["permissions"]
+
+
+def limited_siblings(db: Session, user: User, creator: str) -> list[str]:
+    """The login's other accounts on limited Drive access (full-Drive accounts can already open everything)."""
+    return [account for account in get_user_accounts(db, user, "iris")
+            if account.casefold() != creator.casefold()
+            and is_limited(verified_scopes(db, find_google_token(db, user.id, account)))]
+
+
+def queue_for(db: Session, user: User, creator: str, item_id: str, accounts: list[str]) -> list[str]:
+    """Add item_id to the prepared list of each of these accounts. Returns them."""
     queued = []
-    for account in get_user_accounts(db, user, "iris"):
-        if account.casefold() == creator.casefold():
-            continue
-        if not is_limited(verified_scopes(db, find_google_token(db, user.id, account))):
-            continue          # full-Drive accounts can already open it
+    for account in accounts:
         row = db.query(PreparedDriveSet).filter_by(user_id=user.id, account=account.casefold()).one_or_none()
         if row is None:
             row = PreparedDriveSet(user_id=user.id, account=account.casefold(), source_account=creator,
@@ -94,7 +141,7 @@ def queue_for_siblings(db: Session, user: User, creator: str, item_id: str) -> l
     return queued
 
 
-def note_created(db: Session, user: User, tool_name: str, arguments: dict, result: dict) -> None:
+async def note_created(db: Session, user: User, tool_name: str, arguments: dict, result: dict) -> None:
     """Hook for both MCP transports, called after an Iris tool returns. Never raises."""
     try:
         item_id = created_item(tool_name, result)
@@ -103,9 +150,14 @@ def note_created(db: Session, user: User, tool_name: str, arguments: dict, resul
         creator = _matching_account(get_user_accounts(db, user, "iris"), (arguments or {}).get("account"))
         if not creator:
             return
-        queued = queue_for_siblings(db, user, creator, item_id)
-        if queued:
-            logger.info("shared files: %s from %s queued for %d other account(s)", tool_name, creator, len(queued))
+        siblings = limited_siblings(db, user, creator)
+        if not siblings:
+            return
+        permissions = await item_permissions(db, user, creator, item_id)
+        targets = siblings if permissions is None else [a for a in siblings if shared_with(permissions, a)]
+        queued = queue_for(db, user, creator, item_id, targets)
+        logger.info("shared files: %s from %s queued for %d of %d other limited account(s)%s", tool_name, creator,
+                    len(queued), len(siblings), " (permissions unreadable)" if permissions is None else "")
     except Exception:                                      # noqa: BLE001 -- must never break the tool call
         db.rollback()
         logger.exception("shared files: could not queue a new item")

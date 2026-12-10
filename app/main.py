@@ -548,7 +548,7 @@ async def mcp_sse_endpoint(
         # Call via subprocess (with per-user token overrides if applicable)
         result = await manager.call_tool(tool_name, tool_arguments, env_overrides=env_overrides)
         if server_name == "iris":
-            note_created(db, user, tool_name, original_arguments, result)
+            await note_created(db, user, tool_name, original_arguments, result)
 
         if "error" in result and isinstance(result["error"], str):
             return JSONResponse({

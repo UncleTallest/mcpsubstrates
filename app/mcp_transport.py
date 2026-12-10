@@ -167,7 +167,7 @@ def _build_mcp_server() -> MCPServer:
         logger.info(f"MCP transport: routing {name} -> {server_name}")
         result = await manager.call_tool(name, arguments, env_overrides=env_overrides)
         if server_name == "iris":
-            note_created(db, user, name, original_arguments, result)
+            await note_created(db, user, name, original_arguments, result)
 
         # Convert subprocess result to MCP content
         if "error" in result and isinstance(result["error"], str):

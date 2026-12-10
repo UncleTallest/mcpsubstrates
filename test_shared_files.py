@@ -3,11 +3,13 @@ import os
 os.environ.setdefault("SECRET_KEY", "test")
 os.environ.setdefault("GOOGLE_CLIENT_ID", "x")
 os.environ.setdefault("GOOGLE_CLIENT_SECRET", "x")
+import asyncio
 import json
 import unittest
 from types import SimpleNamespace
-from unittest.mock import patch
+from unittest.mock import AsyncMock, patch
 
+import httpx
 from fastapi.testclient import TestClient
 
 from app.database import SessionLocal, PreparedDriveSet, init_db
@@ -45,6 +47,23 @@ class CreatedItem(unittest.TestCase):
         self.assertIsNone(sf.created_item("iris_docs_create", result({"documentId": "../../etc"})))
 
 
+def note(*args):
+    asyncio.run(sf.note_created(*args))
+
+
+SHARED_ALL = [{"type": "user", "emailAddress": a} for a in ACCOUNTS]
+
+
+class SharedWith(unittest.TestCase):
+    def test_rules(self):
+        self.assertTrue(sf.shared_with([{"type": "user", "emailAddress": "ROOK@example.test"}], ROOK))
+        self.assertFalse(sf.shared_with([{"type": "user", "emailAddress": POE}], ROOK))
+        self.assertTrue(sf.shared_with([{"type": "anyone"}], ROOK))
+        self.assertTrue(sf.shared_with([{"type": "domain", "domain": "example.test"}], ROOK))
+        self.assertFalse(sf.shared_with([{"type": "domain", "domain": "other.test"}], ROOK))
+        self.assertFalse(sf.shared_with([{"type": "group", "emailAddress": "fam@example.test"}], ROOK))
+
+
 class Queueing(unittest.TestCase):
     def setUp(self):
         grants = {a: SimpleNamespace(label=a) for a in ACCOUNTS}
@@ -52,10 +71,13 @@ class Queueing(unittest.TestCase):
             (sf, "get_user_accounts", dict(return_value=ACCOUNTS)),
             (sf, "find_google_token", dict(side_effect=lambda db, uid, acc: grants.get(acc))),
             (sf, "verified_scopes", dict(side_effect=lambda db, g: SCOPES[g.label] if g else frozenset())),
+            (sf, "item_permissions", dict(new_callable=AsyncMock, return_value=SHARED_ALL)),
         ]:
             p = patch.object(target, name, **kw)
-            p.start()
+            started = p.start()
             self.addCleanup(p.stop)
+            if name == "item_permissions":
+                self.perms = started
         self.db = SessionLocal()
         self.addCleanup(self.db.close)
         self.db.query(PreparedDriveSet).filter_by(user_id=USER.id).delete()
@@ -66,7 +88,7 @@ class Queueing(unittest.TestCase):
         return {r.account: r for r in self.db.query(PreparedDriveSet).filter_by(user_id=USER.id)}
 
     def test_queues_for_other_limited_accounts_only(self):
-        sf.note_created(self.db, USER, "iris_docs_create", {"account": "poe@", "title": "x"}, result({"documentId": NEW_ID}))
+        note(self.db, USER, "iris_docs_create", {"account": "poe@", "title": "x"}, result({"documentId": NEW_ID}))
         rows = self.rows()
         self.assertEqual(set(rows), {ROOK, VIRGIL})         # not the creator, not the full-Drive account
         for row in rows.values():
@@ -75,25 +97,66 @@ class Queueing(unittest.TestCase):
             self.assertEqual(row.source_account, POE)
             self.assertEqual(ps.summary(row)["pending"], 1)
         # Same item again does not duplicate.
-        sf.note_created(self.db, USER, "iris_docs_create", {"account": POE.upper()}, result({"documentId": NEW_ID}))
+        note(self.db, USER, "iris_docs_create", {"account": POE.upper()}, result({"documentId": NEW_ID}))
         self.assertEqual(json.loads(self.rows()[ROOK].pending_ids), [NEW_ID])
 
     def test_appends_to_existing_set_and_leaves_unchecked_sets_unchecked(self):
         self.db.add(PreparedDriveSet(user_id=USER.id, account=ROOK, source_account=FULL, roots='["r"]',
                                      item_ids='["old1"]', pending_ids=None))
         self.db.commit()
-        sf.note_created(self.db, USER, "iris_sheets_create", {"account": VIRGIL}, result({"spreadsheetId": NEW_ID}))
+        note(self.db, USER, "iris_sheets_create", {"account": VIRGIL}, result({"spreadsheetId": NEW_ID}))
         rook = self.rows()[ROOK]
         self.assertEqual((json.loads(rook.item_ids), rook.pending_ids, rook.source_account), (["old1", NEW_ID], None, FULL))
 
     def test_unknown_or_ambiguous_account_does_nothing(self):
-        sf.note_created(self.db, USER, "iris_docs_create", {"account": "nobody@"}, result({"documentId": NEW_ID}))
-        sf.note_created(self.db, USER, "iris_docs_create", {}, result({"documentId": NEW_ID}))
+        note(self.db, USER, "iris_docs_create", {"account": "nobody@"}, result({"documentId": NEW_ID}))
+        note(self.db, USER, "iris_docs_create", {}, result({"documentId": NEW_ID}))
         self.assertEqual(self.rows(), {})
 
+    def test_only_accounts_it_is_shared_with(self):
+        self.perms.return_value = [{"type": "user", "emailAddress": POE}, {"type": "user", "emailAddress": VIRGIL}]
+        note(self.db, USER, "iris_docs_create", {"account": POE}, result({"documentId": NEW_ID}))
+        self.assertEqual(set(self.rows()), {VIRGIL})
+
+    def test_unreadable_permissions_fall_back_to_everyone(self):
+        self.perms.return_value = None
+        note(self.db, USER, "iris_docs_create", {"account": POE}, result({"documentId": NEW_ID}))
+        self.assertEqual(set(self.rows()), {ROOK, VIRGIL})
+
     def test_never_raises(self):
-        with patch.object(sf, "queue_for_siblings", side_effect=RuntimeError("db down")):
-            sf.note_created(self.db, USER, "iris_docs_create", {"account": POE}, result({"documentId": NEW_ID}))
+        with patch.object(sf, "queue_for", side_effect=RuntimeError("db down")):
+            note(self.db, USER, "iris_docs_create", {"account": POE}, result({"documentId": NEW_ID}))
+
+
+RealClient = httpx.AsyncClient
+
+
+class ItemPermissions(unittest.TestCase):
+    def run_with(self, handler, scopes):
+        minted = []
+        async def mint(client, grant, scope):
+            minted.append(scope)
+            return "tok"
+        with patch.object(sf, "find_google_token", return_value=SimpleNamespace(label=POE)), \
+             patch.object(sf, "verified_scopes", return_value=scopes), \
+             patch.object(sf, "mint_access_token", side_effect=mint), \
+             patch.object(sf.httpx, "AsyncClient", side_effect=lambda **kw: RealClient(transport=httpx.MockTransport(handler))):
+            return asyncio.run(sf.item_permissions(None, USER, POE, NEW_ID)), minted
+
+    def test_reads_with_creator_access(self):
+        perms = [{"type": "user", "emailAddress": ROOK}]
+        def handler(request):
+            assert request.headers["Authorization"] == "Bearer tok" and request.url.path.endswith(NEW_ID)
+            return httpx.Response(200, json={"permissions": perms})
+        self.assertEqual(self.run_with(handler, LIM), (perms, [sf.DRIVE_FILE]))
+        self.assertEqual(self.run_with(handler, frozenset({ps.DRIVE}))[1], [ps.DRIVE])
+
+    def test_unreadable_is_none(self):
+        self.assertIsNone(self.run_with(lambda r: httpx.Response(403), LIM)[0])
+        self.assertIsNone(self.run_with(lambda r: httpx.Response(200, json={"id": NEW_ID}), LIM)[0])
+        def boom(request):
+            raise httpx.ConnectError("down")
+        self.assertIsNone(self.run_with(boom, LIM)[0])
 
 
 class DismissRoute(unittest.TestCase):
