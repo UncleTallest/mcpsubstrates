@@ -1,9 +1,10 @@
 ---
 author: Scriptor (Dom1)
 copyright: © 2026 Jerry Jackson. All rights reserved.
-version: v1.0.0
+version: v1.0.1
 created: 2026-12-10
 last_updated: 2026-12-10
+updated_by: Uncle Tallest (Jerry)
 status: active
 catalog_priority: high
 catalog_desc: How to release the MCPSubstrates hub - stage, promote, retire, rollback with deployment/deploy-hub-fold.sh.
@@ -73,6 +74,7 @@ cd ~/Datasets/Substrate/tools/external-tools/MCP-servers/mcpsubstrates
 git status                      # clean
 git push                        # the commit is on GitHub
 c=$(git rev-parse --short HEAD)
+echo $c                         # save this value for use on the host side
 
 # local tests (from the repo root, against a throwaway database; all must pass)
 export DATABASE_URL=sqlite:////tmp/mcps-test.db
@@ -119,9 +121,10 @@ The previous site stays in `site.prev` for a rollback.
 scp /tmp/app-$c.tar /tmp/deploy-hub-fold.sh /tmp/site.tar $HOST:/tmp/      # HOST: e.g. mcpsubstrates-gcp
 ssh $HOST
 sudo -i
-S=$(mktemp -d /var/tmp/hub-rel.XXXXXX)                         # a fresh dir every release: stage reuses a base_container file it finds
-mv /tmp/app-<c>.tar $S/app.tar; mv /tmp/site.tar $S/; install -m 700 /tmp/deploy-hub-fold.sh $S/
-EXPECTED_CHANGES="main.py oauth_metadata_fix.py" $S/deploy-hub-fold.sh stage <c> $S
+c=<value of $c you used earlier during the prepare stage>
+S=$(mktemp -d /var/tmp/hub-rel.XXXXXX)          # a fresh dir every release: stage reuses a base_container file it finds
+mv /tmp/app-$c.tar $S/app.tar; mv /tmp/site.tar $S/; install -m 700 /tmp/deploy-hub-fold.sh $S/
+EXPECTED_CHANGES="main.py oauth_metadata_fix.py" $S/deploy-hub-fold.sh stage $c $S
 ```
 
 `EXPECTED_CHANGES` is the space-separated list of `app/*.py` files this release changes relative to the live hub. New
@@ -130,10 +133,10 @@ files count. Leave it unset only for the original fold release.
 Stage:
 - records the live hub as the base (`$S/base_container`) and prints free memory;
 - compares `app/` and **stops** on unexpected differences (exit 4);
-- builds `mcpsubstrates-hub:<c>` (live image + the commit's `app/`);
+- builds `mcpsubstrates-hub:$c` (live image + the commit's `app/`);
 - copies the environment, carrying over the Picker settings and the full-Drive allow-list `IRIS_BROAD_DRIVE_USERS`
   unchanged (it prints the list: check it);
-- starts `mcpsubstrates-hub-<c>` beside the live one, unrouted, with 320 MB memory;
+- starts `mcpsubstrates-hub-$c` beside the live one, unrouted, with 320 MB memory;
 - runs private checks against it (health, dashboard, Picker asset, themed login, Picker config needs auth);
 - unpacks the site into Caddy's data volume (keeping `site.prev`) and writes and validates `$S/hub.Caddyfile`;
 - saves the live Caddyfile as `$S/before.Caddyfile`.
@@ -144,23 +147,23 @@ Below roughly 150 MB available, stop and investigate before promoting.
 ## 3. Promote
 
 ```bash
-$S/deploy-hub-fold.sh promote <c> $S
+$S/deploy-hub-fold.sh promote $c $S
 ```
 
 It refuses if the live Caddyfile changed since stage (re-stage), re-runs the private checks, waits out any Google
-consent in progress, reloads Caddy, then runs the live checks: health, color header `hub-<c>`, dashboard, login,
+consent in progress, reloads Caddy, then runs the live checks: health, color header `hub-$c`, dashboard, login,
 the HTML homepage, JSON for API clients on `/`, site assets, privacy page, OAuth resource metadata, Picker config 401.
 **If any live check fails it restores the previous routes by itself** (exit 5).
 
 Then check by hand:
 - the dashboard in a browser (signed in): accounts, Choose Drive files;
 - one connector, e.g. Claude or Gemini: reconnect if the release touched auth, then make one real tool call;
-- `docker logs --since 10m mcpsubstrates-hub-<c>` (the **new** container's name).
+- `docker logs --since 10m mcpsubstrates-hub-$c` (the **new** container's name).
 
 ## 4. Retire
 
 ```bash
-$S/deploy-hub-fold.sh retire <c> $S
+$S/deploy-hub-fold.sh retire $c $S
 ```
 
 Stops (never removes) the previous hub and, on the first fold release, the old side containers. It refuses unless
@@ -169,7 +172,7 @@ the new routes are live, and keeps anything still routed. Prints free memory aft
 ## Rollback
 
 ```bash
-$S/deploy-hub-fold.sh rollback <c> $S
+$S/deploy-hub-fold.sh rollback $c $S
 ```
 
 Starts the containers `before.Caddyfile` routes to, waits for health, restores those routes and checks them. The new
