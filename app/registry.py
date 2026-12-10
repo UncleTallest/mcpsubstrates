@@ -184,6 +184,11 @@ def load_servers(db: Session, config_path: Optional[str] = None) -> SubprocessMa
 
 PUBLIC_SERVERS = frozenset({"iris", "github"})
 
+# Iris tools that write to Google Calendar; each needs the account's separate event-write consent.
+CALENDAR_WRITE_TOOLS = frozenset({
+    "iris_calendar_create_event", "iris_calendar_update_event", "iris_calendar_delete_event",
+})
+
 
 def can_access_server(server_name: str, user: User | None = None) -> bool:
     if server_name in PUBLIC_SERVERS:
@@ -454,10 +459,10 @@ def resolve_tool_tokens(db: Session, user: User, server: MCPServer, tool_name: s
     if missing:
         account = f" for account {selector}" if requires_account else ""
         raise ValueError(f"Missing required tokens for {server.name}{account}: {', '.join(missing)}. See /dashboard.")
-    if server.name == "iris" and tool_name == "iris_calendar_create_event":
+    if server.name == "iris" and tool_name in CALENDAR_WRITE_TOOLS:
         token = find_google_token(db, user.id, selector) if selector else None
         if not FEATURE_SCOPES["calendar_owned_write"].issubset(verified_scopes(db, token)):
-            raise ValueError(f"Calendar event creation requires separate consent for {selector}. "
+            raise ValueError(f"Changing calendar events requires separate consent for {selector}. "
                              "Use Connect Calendar event creation on the dashboard.")
     return tokens
 

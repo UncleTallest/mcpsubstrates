@@ -41,11 +41,29 @@ GCP e2-micro (about 1 GB RAM), Docker:
 5. Secrets never leave the host. The hub's environment is copied from the running container into a root-only file
    in the stage directory.
 
+### Iris changes
+
+Iris's compiled code (`dist/`) can ride along: put `iris.tar` in the stage directory and set `EXPECTED_IRIS_CHANGES`
+to the `dist/` JavaScript files the release changes (relative to `dist/`, space-separated). Stage compares every Iris
+`.js` file with the live container and **stops if anything else differs**. That is the guard against an Iris repo
+that is behind what's live (it was, on 2026-12-10). It also loads Iris in the new container and prints its tool list.
+
+```bash
+cd ~/Datasets/Substrate/tools/external-tools/MCP-servers/iris
+git status                                   # clean, committed, pushed
+npm run build                                # tsc -> dist/
+for t in test-calendar-photos.js test-calendar-edit.js test-drive-docs.js test-drive-list.js; do node --test $t; done
+tar -cf /tmp/iris.tar dist
+```
+
+Then copy `/tmp/iris.tar` to the host with the other files and stage with, for example,
+`EXPECTED_CHANGES="registry.py" EXPECTED_IRIS_CHANGES="tools/calendar-tools.js"`.
+
 ### What this process does *not* cover
 
-- Changes to Iris (Node, `continuity-bridge/iris-mcp-server`), the `Dockerfile`, `requirements.txt` or anything
-  outside `app/`. The overlay build reuses the live image's Iris bundle and dependencies. A release that changes those
-  needs a full image build; it isn't scripted yet. Plan it as its own release.
+- New Iris dependencies (`node_modules`), the `Dockerfile`, `requirements.txt`, or anything outside `app/` and Iris's
+  `dist/`. The overlay reuses the live image's dependencies. A release that changes those needs a full image build;
+  it isn't scripted yet. Plan it as its own release.
 - Database schema migrations. Back up the volume first (see [TESTING-TO-PRODUCTION.md](TESTING-TO-PRODUCTION.md)).
 
 ## 1. Prepare (on your machine)
@@ -59,6 +77,7 @@ c=$(git rev-parse --short HEAD)
 # local tests (from the repo root, against a throwaway database; all must pass)
 export DATABASE_URL=sqlite:////tmp/mcps-test.db
 python3 -B -m unittest test_account_and_stdio test_google_grants test_public_tool_policy
+python3 -B -m unittest test_calendar_write_gate
 for t in test_mcp_auth test_dashboard_routes test_login_pages; do python3 -B $t.py || break; done   # print *-OK
 PYTHONPATH=. python3 -B slots/iris-limited/test_rollout.py
 

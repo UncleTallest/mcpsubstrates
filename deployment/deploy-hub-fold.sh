@@ -8,6 +8,8 @@
 #   deploy-hub-fold.sh rollback <commit> <stage-dir>  start the old containers again and restore the old routes
 #
 # <stage-dir> must contain app.tar (git archive <commit> app) and site.tar (interim site files, see README there).
+# Optional: iris.tar (Iris's compiled dist/, see docs/DEPLOY.md). Then EXPECTED_IRIS_CHANGES lists the dist/*.js files
+# (relative to dist/, e.g. "tools/calendar-tools.js") this release changes; any other difference from live stops staging.
 # Nothing here prints secret values. The hub's environment is copied from the running hub container into a
 # root-only file in <stage-dir>.
 set -Eeuo pipefail
@@ -31,6 +33,7 @@ legacy=(mcpsubstrates-website-theme mcpsubstrates-account-appearance mcpsubstrat
 # app/ files this release is expected to change relative to the base. Anything else differing stops staging.
 # Override per release: EXPECTED_CHANGES="mcp_transport.py" deploy-hub-fold.sh stage ...
 expected_changes=" ${EXPECTED_CHANGES:-main.py login.py google_oauth.py google_scopes.py limited_drive.py iris_picker.py} "
+expected_iris_changes=" ${EXPECTED_IRIS_CHANGES:-} "
 
 exec 9>/run/lock/mcpsubstrates-color.lock
 flock -w 30 9
@@ -133,10 +136,34 @@ stage)
         exit 4
     fi
 
+    # 1b. Optional Iris overlay: same rule for Iris's compiled JavaScript.
+    iris_copy=""
+    if [[ -s "$stage/iris.tar" ]]; then
+        rm -rf "$stage/new-iris" "$stage/old-iris"; mkdir -p "$stage/new-iris" "$stage/old-iris"
+        tar -xf "$stage/iris.tar" -C "$stage/new-iris"
+        test -f "$stage/new-iris/dist/index.js"
+        docker cp "$base_container:/app/iris/dist/." "$stage/old-iris/"
+        unexpected=""
+        for n in $( (cd "$stage/old-iris" && find . -name '*.js'; cd "$stage/new-iris/dist" && find . -name '*.js') |
+                    sed 's|^\./||' | sort -u ); do
+            if ! cmp -s "$stage/old-iris/$n" "$stage/new-iris/dist/$n"; then
+                if [[ "$expected_iris_changes" == *" $n "* ]]; then echo "iris changes (expected): $n"
+                else unexpected+=" $n"; fi
+            fi
+        done
+        if [[ -n "$unexpected" ]]; then
+            echo "STOP: these Iris dist files differ from the live hub and are not expected:$unexpected"
+            echo "Diff them ($stage/old-iris vs $stage/new-iris/dist); the Iris repo may be behind what is live."
+            exit 4
+        fi
+        iris_copy="COPY new-iris/dist/ /app/iris/dist/"
+    fi
+
     # 2. Overlay build: live hub image + the commit's app/.
     cat > "$stage/Dockerfile.hub" <<EOF
 FROM $base_image
 COPY new/app/ /app/mcpsubstrates/app/
+$iris_copy
 RUN python3 -m py_compile /app/mcpsubstrates/app/main.py /app/mcpsubstrates/app/iris_picker.py \
     /app/mcpsubstrates/app/google_oauth.py /app/mcpsubstrates/app/limited_drive.py
 LABEL org.opencontainers.image.revision=$commit
@@ -175,6 +202,8 @@ with SessionLocal() as db:
         docker exec caddy wget -q -O /dev/null -T 5 "http://$hub:8000/health" 2>/dev/null && break; sleep 2
     done
     private_checks
+    # Iris loads and lists its tools inside the new container (catches a broken dist before any route changes).
+    docker exec "$hub" node -e "import('/app/iris/dist/backends/registry.js').then(m => { const t = m.allTools().map(x => x.name); console.log('iris tools:', t.length, t.filter(n => n.startsWith('iris_calendar_')).join(' ')); })"
     echo "private checks passed"
 
     # 5. Site files into the caddy-data volume, and the new Caddyfile.
