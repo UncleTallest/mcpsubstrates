@@ -172,3 +172,4 @@ of the release you want to return *from*.
 | 2026-12-10 | `7285424` | Issuer without trailing slash in discovery (Gemini connects) | `/var/tmp/hub-rel.9LYnDf` |
 | 2026-12-10 | `ac4c320` | Login pages escape URL/form values; Request access + Create account links; dashboard logs out on 401; site from `mcpsubstrates-site` tag `v2026.12.0` | `/var/tmp/hub-rel.HDVh3w` |
 | 2026-12-10 | `88023f0` | Calendar update/delete, all-day, colour, description, location (Iris); write gate covers them; Iris overlay in the script; Sol's undeployed `appendMode` shipped | `/var/tmp/hub-rel.1Itsbz` |
+| 2026-12-10 | `a42c4fb` | Prepared Drive sets (walk folders, already-granted check, Picker batches of 100); new table `prepared_drive_sets` | |
