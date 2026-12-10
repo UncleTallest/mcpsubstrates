@@ -19,7 +19,7 @@ IDS = [i for i in os.environ["FIXTURE_IDS"].split(",") if i]
 
 async def check():
     with SessionLocal() as db:
-        grants = [find_google_token(db, user.id, ACCOUNT) for user in db.query(User).filter_by(is_admin=True)]
+        grants = [find_google_token(db, user.id, ACCOUNT) for user in db.query(User)]
         grants = [g for g in grants if g is not None]
         assert len(grants) == 1, "account missing or ambiguous"
         grant = grants[0]
