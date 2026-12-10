@@ -42,7 +42,7 @@ logger = logging.getLogger(__name__)
 
 from .limited_drive import (
     ALLOWED_OFFLINE_SCOPES, CONNECT, MIGRATE, PILOT_CONNECT, can_migrate,
-    is_limited, limited_scopes, opt_in_allowed,
+    is_limited, limited_scopes, opt_in_allowed, broad_drive_allowed,
 )
 from .registry import get_enabled_server_names
 
@@ -145,14 +145,18 @@ def prepare_google_consent(request: Request, token: str, db: Session,
     if not user:
         raise HTTPException(status_code=401, detail="Invalid or expired token")
 
+    # New Google connections are limited (drive.file) unless this sign-in may still use full Drive access.
+    account = account.strip() if account else None
+    forced_limited = feature is None and not account and not broad_drive_allowed(user)
+    if forced_limited:
+        feature = CONNECT
     if feature in {CONNECT, MIGRATE}:
-        if not opt_in_allowed(user):
+        if not (forced_limited or opt_in_allowed(user)):
             raise HTTPException(status_code=403, detail="Limited Drive opt-in is being verified by the operator")
         if "iris" not in get_enabled_server_names(db, user):
             raise HTTPException(status_code=403, detail="Enable Iris before connecting to Google")
     if feature is not None and feature not in (FEATURE_SCOPES.keys() | {CONNECT, MIGRATE}):
         raise HTTPException(status_code=400, detail="Unknown Google feature")
-    account = account.strip() if account else None
     if feature == CONNECT and account:
         raise HTTPException(status_code=400, detail="Use the account card to switch an existing connection")
     if feature and feature != CONNECT and not account:

@@ -70,6 +70,18 @@ class Consent(unittest.IsolatedAsyncioTestCase):
                 self.prepare(CONNECT, "", frozenset(), None)
         self.assertEqual(context.exception.status_code, 403)
 
+    def test_tester_base_connect_is_limited_but_broad_users_keep_full_drive(self):
+        tester = SimpleNamespace(id=8, email="tester@example.invalid", is_admin=False)
+        family = SimpleNamespace(id=9, email="family@example.invalid", is_admin=False)
+        with patch.dict(os.environ, {"IRIS_BROAD_DRIVE_USERS": "Family@example.invalid"}):
+            with patch.object(oauth, "_resolve_user_from_token", return_value=tester):
+                narrow = self.prepare(None, None, frozenset(), None)
+            with patch.object(oauth, "_resolve_user_from_token", return_value=family):
+                broad = self.prepare(None, None, frozenset(), None)
+        self.assertEqual(set(narrow["scope"][0].split()), NARROW_SCOPES)
+        self.assertEqual(self.store.call_args_list[-2].args[2], CONNECT)
+        self.assertTrue(BROAD_SCOPES <= set(broad["scope"][0].split()))
+
     async def callback(self, exchange, refreshed, pinned=None):
         db = MagicMock()
         db.query.return_value.filter.return_value.first.return_value = USER

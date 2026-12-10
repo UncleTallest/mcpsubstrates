@@ -28,3 +28,13 @@ def limited_scopes(previous, feature=None):
 
 def opt_in_allowed(user):
     return os.environ.get("IRIS_LIMITED_OPT_IN_ADMIN_ONLY", "1") == "0" or user.is_admin
+
+
+def broad_drive_allowed(user):
+    """Who may still connect a Google account with full Drive access (12-09 policy).
+
+    Admins, plus the MCPSubstrates sign-in emails in IRIS_BROAD_DRIVE_USERS (comma list). Everyone else gets
+    limited Drive access (drive.file) when connecting a new account. Lift when Iris moves to production.
+    """
+    allowed = {e.strip().casefold() for e in os.environ.get("IRIS_BROAD_DRIVE_USERS", "").split(",") if e.strip()}
+    return bool(user.is_admin) or (getattr(user, "email", "") or "").casefold() in allowed
