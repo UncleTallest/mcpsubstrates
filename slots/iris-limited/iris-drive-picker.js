@@ -1,5 +1,11 @@
 let irisPickerLibrary;
 
+// Optional prepared set: /dashboard?pickerFiles=<id>,<id>,... opens the Picker on exactly those items,
+// whatever folder they are in, so one list can be reused for each Google account. Read at load, before the
+// dashboard script tidies the address bar.
+const irisPreparedFileIds = (new URLSearchParams(window.location.search).get('pickerFiles') || '')
+  .split(',').map(id => id.trim()).filter(id => /^[A-Za-z0-9_-]{10,128}$/.test(id));
+
 function loadIrisDrivePicker() {
   if (!irisPickerLibrary) {
     irisPickerLibrary = new Promise((resolve, reject) => {
@@ -32,6 +38,7 @@ async function openIrisDrivePicker(account, button) {
     const files = new picker.DocsView(picker.ViewId.DOCS)
       .setIncludeFolders(true)
       .setSelectFolderEnabled(true);
+    if (irisPreparedFileIds.length) files.setFileIds(irisPreparedFileIds.join(','));
     new picker.PickerBuilder()
       .addView(files)
       .enableFeature(picker.Feature.MULTISELECT_ENABLED)
@@ -39,7 +46,9 @@ async function openIrisDrivePicker(account, button) {
       .setDeveloperKey(credentials.developer_key)
       .setAppId(credentials.app_id)
       .setOrigin(window.location.origin)
-      .setTitle('Choose Drive files for Iris')
+      .setTitle(irisPreparedFileIds.length
+        ? 'Choose the ' + irisPreparedFileIds.length + ' prepared items for Iris'
+        : 'Choose Drive files for Iris')
       .setCallback(response => {
         if (response.action === picker.Action.PICKED) {
           const count = response.docs.length;
