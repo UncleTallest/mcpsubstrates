@@ -83,20 +83,40 @@ for t in test_mcp_auth test_dashboard_routes test_login_pages; do python3 -B $t.
 # release files
 git archive "$c" app -o /tmp/app-$c.tar
 git show "$c":deployment/deploy-hub-fold.sh > /tmp/deploy-hub-fold.sh
+
+# the public site, from the site repo's newest tag
+site=~/Datasets/Cubicles/Museum/Fabrica/uncletallest-productions/mcpsubstrates-site
+git -C $site fetch --tags
+tag=$(git -C $site describe --tags --abbrev=0 origin/main); echo "site tag: $tag"
+git -C $site archive "$tag" -o /tmp/site.tar
 ```
 
 Operator checks that run inside a hub container (read-only) live in `deployment/checks/`:
 `check_fixture.py` (which fixture items a limited account can open) and `check_migrated.py` (a switched account's
 grants and Picker token). Both read their account from environment variables; see each file's header.
 
-`site.tar` is the public site (`index.html`, `privacy.html`, `assets/`). Until MoAS's `mcpsubstrates-site` repo has a
-tagged release, reuse the interim copy: `~/Datasets/Cubicles/Scriptorum/rescue/2026-12-09-site-interim/site.tar`, or
-the one in the previous stage directory on the host. Once that repo is tagged, build `site.tar` from the tag.
+`site.tar` is the public site (`index.html`, `privacy.html`, `assets/`), built from the newest tag of MoAS's
+`mcpsubstrates-site` repo (MoAS tags each site change, e.g. `v2026.12.1`). Untagged commits on its `main` are not
+shipped. Only the files Caddy routes are served: `/`, `/privacy`, `/favicon.ico` and the five `assets/` files listed
+in `deploy-hub-fold.sh`. A new asset file needs that list changed too.
+
+**Site-only update** (no hub release; Caddy serves the files straight from disk, no reload). On the host, as root,
+with the new `site.tar` in `/tmp`:
+
+```bash
+live=$(docker inspect --format '{{range .Mounts}}{{if eq .Destination "/etc/caddy/Caddyfile"}}{{.Source}}{{end}}{{end}}' caddy)
+D=$(grep -m1 -oP 'root \* \K\S+' "$live"); echo "$D"
+docker exec caddy sh -c "rm -rf $D.next && mkdir -p $D.next"
+docker exec -i caddy tar -xf - -C "$D.next" < /tmp/site.tar
+docker exec caddy sh -c "rm -rf $D.prev; mv $D $D.prev; mv $D.next $D"
+```
+
+The previous site stays in `site.prev` for a rollback.
 
 ## 2. Stage (on the host, as root)
 
 ```bash
-scp /tmp/app-$c.tar /tmp/deploy-hub-fold.sh <site.tar> $HOST:/tmp/
+scp /tmp/app-$c.tar /tmp/deploy-hub-fold.sh /tmp/site.tar $HOST:/tmp/      # HOST: e.g. mcpsubstrates-gcp
 ssh $HOST
 sudo -i
 S=$(mktemp -d /var/tmp/hub-rel.XXXXXX)
