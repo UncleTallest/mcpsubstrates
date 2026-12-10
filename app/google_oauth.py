@@ -16,11 +16,13 @@ GOOGLE_CLIENT_ID and GOOGLE_CLIENT_SECRET come from the operator's .env (shared
 app credentials). Only GOOGLE_REFRESH_TOKEN is per-user.
 """
 
+import hashlib
 import os
 import secrets
 import time
 import logging
 import httpx
+from datetime import datetime
 from urllib.parse import urlencode
 
 from fastapi import APIRouter, Request, HTTPException, Depends, Header, Query
@@ -37,6 +39,12 @@ from .google_grants import (
 from .google_scopes import FEATURE_SCOPES, granted_scopes, request_scopes, required_offline_scopes
 
 logger = logging.getLogger(__name__)
+
+from .limited_drive import (
+    ALLOWED_OFFLINE_SCOPES, CONNECT, MIGRATE, PILOT_CONNECT, can_migrate,
+    is_limited, limited_scopes, opt_in_allowed, broad_drive_allowed,
+)
+from .registry import get_enabled_server_names
 
 router = APIRouter(prefix="/servers/iris/oauth", tags=["google-oauth"])
 
@@ -65,12 +73,6 @@ def _get_dashboard_url(request: Request) -> str:
 
 def _resolve_user_from_token(token: str, db: Session) -> User | None:
     """Look up the MCPSubstrates user from a bearer token."""
-    # Try new SDK tokens
-    from .oauth_provider import MCPSubstratesOAuthProvider
-    import asyncio
-
-    provider = MCPSubstratesOAuthProvider()
-
     # Check SDK tokens table
     from .database import OAuthAccessToken as SDKToken
     sdk = db.query(SDKToken).filter(SDKToken.token == token).first()
@@ -82,7 +84,9 @@ def _resolve_user_from_token(token: str, db: Session) -> User | None:
 
     # Check legacy tokens
     from .database import OAuthToken
-    legacy = db.query(OAuthToken).filter(OAuthToken.access_token == token).first()
+    legacy = db.query(OAuthToken).filter(
+        OAuthToken.access_token == token, OAuthToken.expires_at > datetime.utcnow(),
+    ).first()
     if legacy and legacy.user_id:
         return db.query(User).filter(User.id == legacy.user_id).first()
 
@@ -141,33 +145,52 @@ def prepare_google_consent(request: Request, token: str, db: Session,
     if not user:
         raise HTTPException(status_code=401, detail="Invalid or expired token")
 
-    if feature is not None and feature not in FEATURE_SCOPES:
+    # New Google connections are limited (drive.file) unless this sign-in may still use full Drive access.
+    account = account.strip() if account else None
+    forced_limited = feature is None and not account and not broad_drive_allowed(user)
+    if forced_limited:
+        feature = CONNECT
+    if feature in {CONNECT, MIGRATE}:
+        if not (forced_limited or opt_in_allowed(user)):
+            raise HTTPException(status_code=403, detail="Limited Drive opt-in is being verified by the operator")
+        if "iris" not in get_enabled_server_names(db, user):
+            raise HTTPException(status_code=403, detail="Enable Iris before connecting to Google")
+    if feature is not None and feature not in (FEATURE_SCOPES.keys() | {CONNECT, MIGRATE}):
         raise HTTPException(status_code=400, detail="Unknown Google feature")
-    if feature and not account:
+    if feature == CONNECT and account:
+        raise HTTPException(status_code=400, detail="Use the account card to switch an existing connection")
+    if feature and feature != CONNECT and not account:
         raise HTTPException(status_code=400, detail="Choose a connected Google account")
-    if account:
-        linked = find_google_token(db, user.id, account.strip())
-        if linked is None:
-            raise HTTPException(status_code=404, detail="Google account is not connected")
+
+    linked = find_google_token(db, user.id, account) if account else None
+    if account and linked is None:
+        raise HTTPException(status_code=404, detail="Google account is not connected")
+    if linked:
         account = linked.account_label
 
     if request.query_params.get("release_check") == "1" and not user.is_admin:
         raise HTTPException(status_code=403, detail="Deployment verification requires an admin")
 
-    # Versioned state keeps new reconnects on this service while callbacks
-    # from the previous authorization service finish on their original route.
-    nonce = store_feature_state(db, user.id, feature or "base_connect", account or "")
+    previous = verified_scopes(db, linked)
+    pending_feature = feature or "base_connect"
+    if feature == MIGRATE:
+        if not can_migrate(previous):
+            raise HTTPException(status_code=409, detail="Reconnect to verify the current Google grant before switching")
+        # Pin migration consent to the existing encrypted credential without putting secrets in OAuth state.
+        pending_feature = f"{MIGRATE}:{hashlib.sha256(linked.env_value.encode()).hexdigest()}"
 
-    redirect_uri = _get_redirect_uri(request)
+    limited = feature in {CONNECT, MIGRATE} or is_limited(previous)
+    scopes = limited_scopes(previous, feature) if limited else request_scopes(feature)
+    nonce = store_feature_state(db, user.id, pending_feature, account or "")
 
     params = {
         "client_id": client_id,
-        "redirect_uri": redirect_uri,
+        "redirect_uri": _get_redirect_uri(request),
         "response_type": "code",
-        "scope": " ".join(sorted(request_scopes(feature))),
+        "scope": " ".join(sorted(scopes)),
         "access_type": "offline",
-        "include_granted_scopes": "true",
-        "prompt": "select_account" if feature else "consent",
+        "include_granted_scopes": "false" if limited else "true",
+        "prompt": "consent" if limited or not feature else "select_account",
         "state": nonce,
     }
 
@@ -255,27 +278,40 @@ async def google_oauth_callback(
                 return RedirectResponse(url=f"{dashboard_url}?oauth_error=wrong_google_account")
 
             existing = find_google_token(db, user.id, google_email)
-            if target and existing is None:
+            feature, _, pinned_token = pending.get("feature", "").partition(":")
+            new_connection = feature in {CONNECT, PILOT_CONNECT}
+            migration = feature == MIGRATE
+            previous = verified_scopes(db, existing)
+            if target and existing is None and not new_connection:
                 return RedirectResponse(url=f"{dashboard_url}?oauth_error=account_disconnected")
+            if new_connection and existing is not None:
+                return RedirectResponse(url=f"{dashboard_url}?oauth_error=account_already_connected")
+            if migration and (not target or not can_migrate(previous)
+                              or hashlib.sha256(existing.env_value.encode()).hexdigest() != pinned_token):
+                return RedirectResponse(url=f"{dashboard_url}?oauth_error=account_changed")
             expected_token = existing.env_value if existing else None
-            required = required_offline_scopes(pending.get("feature"), verified_scopes(db, existing))
+            narrow = new_connection or migration or is_limited(previous)
+            required = (limited_scopes(previous, feature) if narrow
+                        else required_offline_scopes(feature, previous))
             grants = granted_scopes(tokens)
-            if not required.issubset(grants):
+            if not required.issubset(grants) or (narrow and not grants <= ALLOWED_OFFLINE_SCOPES):
                 return RedirectResponse(url=f"{dashboard_url}?oauth_error=scopes_not_granted")
 
-            if not refresh_token:
-                if existing is None:
+            if (new_connection or migration) and not refresh_token:
+                return RedirectResponse(url=f"{dashboard_url}?oauth_error=no_refresh_token")
+            if narrow or not refresh_token:
+                if existing is None and not refresh_token:
                     return RedirectResponse(url=f"{dashboard_url}?oauth_error=no_refresh_token")
                 # A one-time code can grant a scope without upgrading the stored
                 # offline credential. Ask Google what the stored credential can refresh.
                 payload = {
-                    "grant_type": "refresh_token", "refresh_token": refresh_token_value(existing),
+                    "grant_type": "refresh_token", "refresh_token": refresh_token or refresh_token_value(existing),
                     "client_id": client_id, "client_secret": client_secret,
                 }
                 refreshed = await client.post(GOOGLE_TOKEN_URL, data=payload)
                 refresh_result = refreshed.json() if refreshed.status_code == 200 else {}
                 grants = granted_scopes(refresh_result) if refresh_result.get("access_token") else frozenset()
-                if not required.issubset(grants):
+                if not required.issubset(grants) or (narrow and not grants <= ALLOWED_OFFLINE_SCOPES):
                     return RedirectResponse(url=f"{dashboard_url}?oauth_error=offline_scope_not_granted")
 
             save_verified_grant(db, user.id, google_email, existing, expected_token, refresh_token, grants)

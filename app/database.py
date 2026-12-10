@@ -184,6 +184,27 @@ class GoogleAccountGrant(Base):
     verified_at = Column(DateTime, nullable=False, default=datetime.utcnow)
 
 
+class PreparedDriveSet(Base):
+    """Drive items one Iris account should grant through the Picker after moving to limited Drive access.
+
+    Built by walking chosen folders with a full-access account of the same hub user. `pending_ids` is what the
+    limited account still cannot open (None until checked). Lists are JSON arrays of Drive IDs.
+    """
+    __tablename__ = "prepared_drive_sets"
+
+    id = Column(Integer, primary_key=True, index=True)
+    user_id = Column(Integer, ForeignKey("users.id", ondelete="CASCADE"), nullable=False)
+    account = Column(String, nullable=False)          # casefolded Google account email
+    source_account = Column(String, nullable=False)   # account whose full access walked the folders
+    roots = Column(Text, nullable=False)              # JSON: folder IDs as chosen
+    item_ids = Column(Text, nullable=False)           # JSON: every ID found (roots included)
+    pending_ids = Column(Text, nullable=True)         # JSON: IDs the limited account cannot open yet
+    built_at = Column(DateTime, default=datetime.utcnow, nullable=False)
+    checked_at = Column(DateTime, nullable=True)
+
+    __table_args__ = (UniqueConstraint("user_id", "account", name="uq_prepared_set_user_account"),)
+
+
 class OAuthToken(Base):
     """OAuth access/refresh tokens (legacy — kept for dashboard compat)"""
     __tablename__ = "oauth_tokens"

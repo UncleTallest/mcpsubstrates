@@ -1,0 +1,51 @@
+# Live Caddy configuration on the GCP host, captured 2026-12-09 20:56 CST (docker exec caddy cat /etc/caddy/Caddyfile).
+# Record of what ran when this branch was cut. The deploy scripts in slots/ derive their configs from the live file.
+mcpsubstrates.uncletallest-productions.org {
+        @featureStart {
+                path /servers/iris/oauth/start
+                method GET POST
+        }
+        @featureCallback {
+                path /servers/iris/oauth/callback
+                method GET
+                expression `{http.request.uri.query.state}.startsWith("iris2-")`
+        }
+        @legacyAuth path /authorize /login /request-access /register /token /revoke /.well-known/oauth-* /servers/iris/oauth/*
+        route {
+                @rootResourceMetadata path /.well-known/oauth-protected-resource
+                rewrite @rootResourceMetadata /.well-known/oauth-protected-resource/mcp
+                @irisPicker path /dashboard /assets/iris-drive-picker.js /assets/site.css /assets/shell-theme.css /servers/iris/picker/*
+                handle @irisPicker {
+                        header X-Iris-Drive-Picker limited-opt-in
+                        reverse_proxy mcpsubstrates-iris-limited-opt-in:8000
+                }
+                handle @featureStart {
+                        header X-Iris-Consent-Route drive-file-pilot
+                        reverse_proxy mcpsubstrates-iris-limited-opt-in:8000 {
+                                stream_close_delay 5m
+                        }
+                }
+                handle @featureCallback {
+                        header X-Iris-Consent-Route drive-file-pilot
+                        reverse_proxy mcpsubstrates-iris-limited-opt-in:8000 {
+                                stream_close_delay 5m
+                        }
+                }
+                @appearanceAuth path /authorize /login /request-access /register /token /revoke /.well-known/oauth-* /assets/shell-theme.css /assets/shell-theme.js
+                handle @appearanceAuth {
+                        header X-MCPSubstrates-Auth-Theme site
+                        reverse_proxy mcpsubstrates-account-appearance:8000
+                }
+                handle @legacyAuth {
+                        reverse_proxy mcpsubstrates-site-auth:8000 {
+                                stream_close_delay 5m
+                        }
+                }
+                handle {
+                        header X-MCPSubstrates-Color website-theme
+                        reverse_proxy mcpsubstrates-website-theme:8000 {
+                                stream_close_delay 5m
+                        }
+                }
+        }
+}

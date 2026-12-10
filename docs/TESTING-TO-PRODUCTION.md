@@ -8,13 +8,13 @@ On 2026-12-08 the operator reported two hub users and seven connected Google acc
 5. Set expectations that the Google consent screen may show a testing or verification notice. External Testing allows up to 100 listed Google accounts. Because Iris requests Drive access, Google testing authorizations expire after seven days, so reauthorization is expected during a longer pilot. [Google OAuth audience settings](https://support.google.com/cloud/answer/15549945?hl=en)
 ## Verify each release
 
-Use the [blue-green rehearsal](BLUE-GREEN.md) to check a private candidate against a snapshot of the current deployment. See [remaining work](REMAINING-WORK.md) for the next release and pilot checks.
-- Build the intended Iris revision before staging. The hub image copies prebuilt Iris output and Node dependencies. Confirm the staged artifacts match the intended release, including the native dependency built for the target runtime. [Dockerfile](../Dockerfile) · [Staging script](../stage-and-deploy.sh)
+Release with the [deploy runbook](DEPLOY.md): stage beside the live hub, promote, retire, roll back if needed. See [remaining work](REMAINING-WORK.md) for the next release and pilot checks.
+- A release that changes Iris needs a full image build: the routine process only replaces `app/`. Build the intended Iris revision first; the hub image copies prebuilt Iris output and Node dependencies. Confirm the artifacts match the intended release, including the native dependency built for the target runtime. [Dockerfile](../Dockerfile)
 - Before any token schema migration, take a consistent backup of the live SQLite volume and retain the previous image. Preserve the effective token encryption key. Dry-run the migration against a copy and verify existing connected accounts afterward. [Compose volumes](../docker-compose.yml) · [Token storage](../app/database.py)
 - Check authenticated discovery and run the read-only checks in the individual server guides using appropriate test accounts. Test both authorized and unauthorized access for restricted servers. Record hub and backend revisions and the result of each check. Update the Iris release and regression report shared with the testing cohort after each deployment.
 ### Refresh the tool counts
 
-Update the [tool inventory](servers/TOOL-COUNTS.md) after public cutover and whenever a running backend changes its discovered tools. Use the operator-authorized `GET /servers` response from the active hub so the snapshot includes restricted servers. Read the deployment color and `tools_discovered` from the same hub's `GET /health`. Feed the discovery response through stdin. Keep the bearer token and the discovery response out of the repository.
+Update the [tool inventory](servers/TOOL-COUNTS.md) after public cutover and whenever a running backend changes its discovered tools. Use the operator-authorized `GET /servers` response from the active hub so the snapshot includes restricted servers. Read the deployment color (now `hub-<commit>`) and `tools_discovered` from the same hub's `GET /health`. Feed the discovery response through stdin. Keep the bearer token and the discovery response out of the repository.
 
 ```bash
 python3 docs/servers/update-tool-counts.py \

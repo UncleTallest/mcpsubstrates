@@ -1,6 +1,9 @@
 #!/usr/bin/env bash
 # Stage MCP server directories to the deploy host, then optionally run deploy.sh.
 #
+# RETIRED FOR RELEASES (2026-12-10): releases go through deployment/deploy-hub-fold.sh, see docs/DEPLOY.md.
+# Keep this only for seeding a fresh host's source tree.
+#
 # SAFETY MODEL (rewritten 2026-09-10 after this script's --delete very likely destroyed
 # the iris sheets tools -- see domain1-mcpsubstrates-rehome-2026-09-10.md):
 #

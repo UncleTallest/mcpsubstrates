@@ -122,7 +122,10 @@ DEBUG=true
 
 ## Deployment
 
-See [testing and production readiness](docs/TESTING-TO-PRODUCTION.md#verify-each-release) for release checks, [deploy.sh](deploy.sh) for host setup, and [stage-and-deploy.sh](stage-and-deploy.sh) for staging.
+Releases: [docs/DEPLOY.md](docs/DEPLOY.md) (`deployment/deploy-hub-fold.sh`: stage, promote, retire, rollback).
+Fresh host setup: [deploy.sh](deploy.sh). Release checks and pilot policy:
+[testing and production readiness](docs/TESTING-TO-PRODUCTION.md#verify-each-release).
+`stage-and-deploy.sh` (rsync of the source tree) is retired for releases.
 
 ## License
 
