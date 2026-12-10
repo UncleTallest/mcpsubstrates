@@ -119,7 +119,7 @@ The previous site stays in `site.prev` for a rollback.
 scp /tmp/app-$c.tar /tmp/deploy-hub-fold.sh /tmp/site.tar $HOST:/tmp/      # HOST: e.g. mcpsubstrates-gcp
 ssh $HOST
 sudo -i
-S=$(mktemp -d /var/tmp/hub-rel.XXXXXX)
+S=$(mktemp -d /var/tmp/hub-rel.XXXXXX)                         # a fresh dir every release: stage reuses a base_container file it finds
 mv /tmp/app-<c>.tar $S/app.tar; mv /tmp/site.tar $S/; install -m 700 /tmp/deploy-hub-fold.sh $S/
 EXPECTED_CHANGES="main.py oauth_metadata_fix.py" $S/deploy-hub-fold.sh stage <c> $S
 ```
@@ -195,3 +195,4 @@ of the release you want to return *from*.
 | 2026-12-10 | `88023f0` | Calendar update/delete, all-day, colour, description, location (Iris); write gate covers them; Iris overlay in the script; Sol's undeployed `appendMode` shipped | `/var/tmp/hub-rel.1Itsbz` |
 | 2026-12-10 | `a42c4fb` | Prepared Drive sets (walk folders, already-granted check, Picker batches of 100); new table `prepared_drive_sets` | |
 | 2026-12-10 | `9c63094` | Iris creates on one account are queued for the login's other limited accounts; Dismiss waiting; Rebuild keeps waiting items; site `v2026.12.2` | |
+| 2026-12-10 | `8cd6008` | New files are queued only for sibling accounts the item is shared with (permissions read with the creator's access; fallback: all) | `/var/tmp/hub-rel.i3fGBz` |
