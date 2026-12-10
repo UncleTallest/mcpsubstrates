@@ -17,6 +17,8 @@ from typing import Optional
 from sqlalchemy.orm import Session
 
 from .database import MCPServer, UserServer, UserServerToken, User, encrypt_token, decrypt_token
+from .google_grants import find_google_token, verified_scopes
+from .google_scopes import FEATURE_SCOPES
 from .subprocess_manager import DiscoveredTool, SubprocessManager, ServerConfig
 
 logger = logging.getLogger(__name__)
@@ -452,6 +454,11 @@ def resolve_tool_tokens(db: Session, user: User, server: MCPServer, tool_name: s
     if missing:
         account = f" for account {selector}" if requires_account else ""
         raise ValueError(f"Missing required tokens for {server.name}{account}: {', '.join(missing)}. See /dashboard.")
+    if server.name == "iris" and tool_name == "iris_calendar_create_event":
+        token = find_google_token(db, user.id, selector) if selector else None
+        if not FEATURE_SCOPES["calendar_owned_write"].issubset(verified_scopes(db, token)):
+            raise ValueError(f"Calendar event creation requires separate consent for {selector}. "
+                             "Use Connect Calendar event creation on the dashboard.")
     return tokens
 
 

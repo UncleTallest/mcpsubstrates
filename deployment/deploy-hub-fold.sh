@@ -116,8 +116,7 @@ stage)
     tar -xf "$stage/app.tar" -C "$stage/new"
     docker cp "$base_container:/app/mcpsubstrates/app/." "$stage/old/"
     unexpected=""
-    for f in "$stage"/old/*.py "$stage"/new/app/*.py; do
-        n="$(basename "$f")"
+    for n in $( (cd "$stage/old" && ls -- *.py; cd "$stage/new/app" && ls -- *.py) | sort -u ); do
         if ! cmp -s "$stage/old/$n" "$stage/new/app/$n"; then
             if [[ "$expected_changes" == *" $n "* ]]; then echo "changes (expected): $n"; else unexpected+=" $n"; fi
         fi
