@@ -86,6 +86,11 @@
     border: 1px solid var(--border); border-radius: .35rem; padding: .38rem .55rem;
     color: var(--red); font-size: .75rem; cursor: pointer; }
   .account-card-heading .account-disconnect:hover { border-color: var(--red); }
+  .iris-set { margin-top: .5rem; align-items: center; }
+  .iris-set-form { margin-top: .6rem; display: grid; gap: .35rem; }
+  .iris-set-form label { font-size: .75rem; color: var(--muted); }
+  .iris-set-form textarea, .iris-set-form select { background: var(--bg); border: 1px solid var(--border);
+    color: var(--text); padding: .35rem .5rem; border-radius: 4px; font-size: .8rem; font-family: monospace; }
 </style>
 <link rel="stylesheet" href="/assets/shell-theme.css">
 <script src="/assets/shell-theme.js"></script>
@@ -276,16 +281,18 @@ async function api(method, path, body) {
 let dashboardRefresh = 0;
 let renderedServers = '';
 let irisPicker;
+let irisSets = null;
 
 async function loadServers({ background = false, force = false } = {}) {
   if (!TOKEN) return;
   const token = TOKEN;
   const refresh = ++dashboardRefresh;
   try {
-    const [serversData, meData, pickerData] = await Promise.all([
+    const [serversData, meData, pickerData, setsData] = await Promise.all([
       api('GET', '/servers'),
       api('GET', '/me'),
       api('GET', '/servers/iris/picker/config').catch(() => null),
+      api('GET', '/servers/iris/picker/sets').catch(() => null),
     ]);
     if (refresh !== dashboardRefresh || token !== TOKEN) return;
     document.getElementById('conn-status').textContent = 'Connected';
@@ -297,9 +304,11 @@ async function loadServers({ background = false, force = false } = {}) {
     const adminBadge = document.getElementById('admin-badge');
     if (adminBadge) adminBadge.style.display = meData.is_admin ? '' : 'none';
     irisPicker = pickerData;
-    const snapshot = JSON.stringify([serversData.servers, irisPicker]);
+    irisSets = setsData;
+    const snapshot = JSON.stringify([serversData.servers, irisPicker, irisSets]);
     const hasDraft = [...document.querySelectorAll('input[id^="tok-"]')]
-      .some(input => input.value || input === document.activeElement);
+      .some(input => input.value || input === document.activeElement) ||
+      Boolean(document.querySelector('.iris-set-form'));
     if (force || (snapshot !== renderedServers && (!background || !hasDraft))) {
       renderServers(serversData.servers);
       renderedServers = snapshot;
@@ -406,6 +415,7 @@ function renderServers(servers) {
     // OAuth connect button for servers with oauth_provider
     if (s.oauth_provider === 'google') {
       const accounts = s.connected_accounts || [];
+      if (s.name === 'iris') window.irisAccountsForSets = accounts;
       const accountsHtml = accounts.length ? '<div class="account-cards">' + accounts.map(account =>
         '<article class="account-card">' +
           '<div class="account-card-heading">' +
@@ -418,6 +428,7 @@ function renderServers(servers) {
             (s.google_features ? googleFeatureButtons(account, s.google_features[account]) : '') +
             (s.name === 'iris' ? driveAccessButtons(account) : '') +
           '</div>' +
+          (s.name === 'iris' ? preparedSetControls(account) : '') +
         '</article>'
       ).join('') + '</div>' : '';
       const addBtn = '<button type="button" class="set-btn account-connect" data-connect-server="' +
@@ -477,6 +488,37 @@ function driveAccessButtons(account) {
       encodeURIComponent(account) + '">Switch to limited Drive access</button>';
   }
   return '';
+}
+
+// Prepared files: the Drive items this account should grant once it is on limited Drive access.
+function preparedSetControls(account) {
+  if (!irisSets) return '';
+  const set = irisSets.sets[account.toLowerCase()];
+  const acct = encodeURIComponent(account);
+  const button = (action, label) =>
+    '<button type="button" class="set-btn" data-iris-set="' + action + '" data-iris-set-account="' + acct + '">' +
+    label + '</button>';
+  if (!set) {
+    return '<div class="account-actions iris-set">' + button('build', 'Prepare Drive files for a switch') + '</div>';
+  }
+  const limited = irisPicker?.accounts?.[account] === 'limited';
+  const folders = set.roots.length === 1 ? '1 folder' : set.roots.length + ' folders';
+  let state = '<span class="token-status">Prepared: ' + set.total + ' items from ' + folders + '</span>';
+  let actions = '';
+  if (!limited) {
+    state += ' <span class="token-status">(ready for after the switch)</span>';
+  } else if (set.pending === null) {
+    actions += button('check', 'Check prepared files');
+  } else if (set.pending > 0) {
+    actions += button('choose', 'Choose prepared files (' + set.pending + ' left, ' + set.batches +
+      (set.batches === 1 ? ' pass)' : ' passes)'));
+    actions += button('check', 'Recheck');
+  } else {
+    state += ' <span class="token-status set">all available</span>';
+    actions += button('check', 'Recheck');
+  }
+  actions += button('build', 'Rebuild') + button('remove', 'Remove list');
+  return '<div class="account-actions iris-set">' + state + actions + '</div>';
 }
 
 function googleFeatureButtons(account, connected) {

@@ -30,6 +30,7 @@ from .google_grants import find_google_token, verified_scopes
 from .google_scopes import FEATURE_SCOPES
 from .login import router as login_router
 from .iris_picker import router as iris_picker_router
+from .prepared_sets import router as prepared_sets_router
 from .oauth_metadata_fix import IssuerSlashMiddleware
 
 # Configure logging
@@ -85,6 +86,7 @@ app.include_router(login_router)
 
 # Iris Drive Picker: config and short-lived drive.file credentials for the dashboard
 app.include_router(iris_picker_router)
+app.include_router(prepared_sets_router)
 
 
 @app.middleware("http")
