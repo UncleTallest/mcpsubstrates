@@ -473,7 +473,7 @@ async function toggleServer(name, on) {
 
 function googleFeatureButtons(account, connected) {
   const granted = new Set(connected || []);
-  return Object.entries({ calendar_read: 'Calendar', photos_picker: 'Photos Picker' })
+  return Object.entries({ calendar_read: 'Calendar read', calendar_owned_write: 'Calendar event creation', photos_picker: 'Photos Picker' })
     .map(([feature, label]) => granted.has(feature)
       ? '<span class="token-status set">' + label + ' connected</span>'
       : '<button type="button" class="set-btn" data-google-feature="' + feature +

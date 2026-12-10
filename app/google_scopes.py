@@ -5,6 +5,7 @@ EMAIL = AUTH + "userinfo.email"
 BASE_SCOPES = frozenset({AUTH + "drive", AUTH + "spreadsheets", EMAIL})
 FEATURE_SCOPES = {
     "photos_picker": frozenset({AUTH + "photospicker.mediaitems.readonly"}),
+    "calendar_owned_write": frozenset({AUTH + "calendar.events.owned"}),
     "calendar_read": frozenset({AUTH + "calendar.calendarlist.readonly", AUTH + "calendar.events.readonly"}),
 }
 
