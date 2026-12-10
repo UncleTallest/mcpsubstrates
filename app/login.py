@@ -174,10 +174,12 @@ _LOGIN_HTML = """\
 <meta name="viewport" content="width=device-width, initial-scale=1">
 <title>MCPSubstrates — Sign In</title>
 <style>{style}</style>
+<link rel="stylesheet" href="/assets/shell-theme.css">
+<script src="/assets/shell-theme.js"></script>
 </head>
 <body>
 <div class="card">
-  <h1>MCPSubstrates</h1>
+  <div class="auth-heading"><h1>MCPSubstrates</h1><button type="button" class="shell-theme-toggle" aria-label="Day mode" aria-pressed="false">◐</button></div>
   <p class="sub" id="subtitle">{subtitle}</p>
   {alert_html}
   <form method="post" action="/login">
@@ -220,10 +222,12 @@ _REQUEST_HTML = """\
 <meta name="viewport" content="width=device-width, initial-scale=1">
 <title>MCPSubstrates — Request Access</title>
 <style>{style}</style>
+<link rel="stylesheet" href="/assets/shell-theme.css">
+<script src="/assets/shell-theme.js"></script>
 </head>
 <body>
 <div class="card">
-  <h1>MCPSubstrates</h1>
+  <div class="auth-heading"><h1>MCPSubstrates</h1><button type="button" class="shell-theme-toggle" aria-label="Day mode" aria-pressed="false">◐</button></div>
   <p class="sub">Request access to connect your tools</p>
   {alert_html}
   <form method="post" action="/request-access">
@@ -248,10 +252,12 @@ _REQUEST_SENT_HTML = """\
 <meta name="viewport" content="width=device-width, initial-scale=1">
 <title>MCPSubstrates — Request Sent</title>
 <style>{style}</style>
+<link rel="stylesheet" href="/assets/shell-theme.css">
+<script src="/assets/shell-theme.js"></script>
 </head>
 <body>
 <div class="card">
-  <h1>MCPSubstrates</h1>
+  <div class="auth-heading"><h1>MCPSubstrates</h1><button type="button" class="shell-theme-toggle" aria-label="Day mode" aria-pressed="false">◐</button></div>
   <p class="sub">Request received</p>
   <div class="alert success">
     Your request has been submitted. The admin will review it and let you know

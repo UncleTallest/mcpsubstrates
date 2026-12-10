@@ -6,7 +6,8 @@ Discovery via subprocess JSON-RPC, per-user tool curation via DB.
 """
 
 from fastapi import FastAPI, Request, HTTPException, Depends, Header
-from fastapi.responses import JSONResponse, HTMLResponse
+from fastapi.responses import FileResponse, JSONResponse, HTMLResponse
+from pathlib import Path
 from fastapi.middleware.cors import CORSMiddleware
 from sqlalchemy.orm import Session
 from datetime import datetime
@@ -28,6 +29,7 @@ from .google_oauth import router as google_oauth_router
 from .google_grants import find_google_token, verified_scopes
 from .google_scopes import FEATURE_SCOPES
 from .login import router as login_router
+from .iris_picker import router as iris_picker_router
 
 # Configure logging
 logging.basicConfig(level=logging.INFO)
@@ -60,502 +62,9 @@ async def validate_token_unified(authorization: str, db) -> "User | None":
     return _legacy_validate_token(authorization, db)
 
 # ---------------------------------------------------------------------------
-# Dashboard HTML (single-page, self-contained)
+# Dashboard and its assets: static files in app/static/
 # ---------------------------------------------------------------------------
-DASHBOARD_HTML = """<!DOCTYPE html>
-<html lang="en">
-<head>
-<meta charset="utf-8">
-<meta name="viewport" content="width=device-width, initial-scale=1">
-<title>MCPSubstrates — Dashboard</title>
-<style>
-  :root { --bg: #0f1117; --card: #1a1d27; --border: #2a2d3a; --text: #e1e4ed;
-    --muted: #8b8fa3; --accent: #6c8cff; --accent-dim: #3d5199;
-    --green: #4caf7d; --red: #e05555; --orange: #e09a55; }
-  * { box-sizing: border-box; margin: 0; padding: 0; }
-  body { font-family: -apple-system, BlinkMacSystemFont, 'Segoe UI', sans-serif;
-    background: var(--bg); color: var(--text); padding: 2rem; max-width: 960px; margin: auto; }
-  h1 { font-size: 1.5rem; margin-bottom: .25rem; }
-  .tagline { color: var(--muted); font-size: .85rem; margin-bottom: 1.5rem; }
-  .login-bar { display: flex; align-items: center; gap: .75rem; margin-bottom: 1.5rem;
-    padding: .75rem 1rem; background: var(--card); border: 1px solid var(--border); border-radius: 8px; }
-  .login-bar input { flex: 1; background: var(--bg); border: 1px solid var(--border);
-    color: var(--text); padding: .4rem .6rem; border-radius: 4px; font-size: .85rem; }
-  .login-bar button { background: var(--accent); color: #fff; border: none;
-    padding: .4rem 1rem; border-radius: 4px; cursor: pointer; font-size: .85rem; }
-  .login-bar button:hover { background: var(--accent-dim); }
-  .status { font-size: .8rem; color: var(--muted); }
-  .status.ok { color: var(--green); }
-  .servers { display: grid; gap: 1rem; }
-  .server-card { background: var(--card); border: 1px solid var(--border); border-radius: 8px;
-    padding: 1rem 1.25rem; }
-  .server-header { display: flex; justify-content: space-between; align-items: center; margin-bottom: .5rem; }
-  .server-name { font-weight: 600; font-size: 1rem; }
-  .server-desc { color: var(--muted); font-size: .8rem; margin-bottom: .5rem; }
-  .badge { display: inline-block; font-size: .7rem; padding: .15rem .5rem; border-radius: 12px;
-    font-weight: 500; }
-  .badge.shared { background: rgba(76,175,125,.15); color: var(--green); }
-  .badge.user { background: rgba(224,154,85,.15); color: var(--orange); }
-  .tools-count { color: var(--muted); font-size: .75rem; }
-  .toggle { position: relative; width: 40px; height: 22px; }
-  .toggle input { opacity: 0; width: 0; height: 0; }
-  .toggle .slider { position: absolute; inset: 0; background: var(--border); border-radius: 12px;
-    cursor: pointer; transition: .2s; }
-  .toggle .slider::before { content: ''; position: absolute; width: 16px; height: 16px;
-    left: 3px; top: 3px; background: var(--muted); border-radius: 50%; transition: .2s; }
-  .toggle input:checked + .slider { background: var(--accent); }
-  .toggle input:checked + .slider::before { transform: translateX(18px); background: #fff; }
-  .token-section { margin-top: .75rem; padding-top: .75rem; border-top: 1px solid var(--border); }
-  .token-row { display: flex; align-items: center; gap: .5rem; margin-bottom: .4rem; }
-  .token-row label { font-size: .8rem; color: var(--muted); min-width: 180px; }
-  .token-row input { flex: 1; background: var(--bg); border: 1px solid var(--border);
-    color: var(--text); padding: .3rem .5rem; border-radius: 4px; font-size: .8rem; font-family: monospace; }
-  .token-row .set-btn { background: var(--accent); color: #fff; border: none;
-    padding: .3rem .6rem; border-radius: 4px; cursor: pointer; font-size: .75rem; }
-  .token-row .set-btn:hover { background: var(--accent-dim); }
-  .token-status { font-size: .7rem; margin-left: .25rem; }
-  .token-status.set { color: var(--green); }
-  .token-status.missing { color: var(--red); }
-  .msg { padding: .5rem; margin-top: .5rem; border-radius: 4px; font-size: .8rem; }
-  .msg.ok { background: rgba(76,175,125,.1); color: var(--green); }
-  .msg.err { background: rgba(224,85,85,.1); color: var(--red); }
-  .empty { color: var(--muted); text-align: center; padding: 2rem; }
-  .admin-panel { margin-top: 2rem; }
-  .admin-panel h2 { font-size: 1rem; margin-bottom: .75rem; display: flex; align-items: center; gap: .5rem; }
-  .badge-count { background: var(--red); color: #fff; font-size: .7rem; padding: .1rem .45rem;
-    border-radius: 10px; font-weight: 700; }
-  .req-card { background: var(--card); border: 1px solid var(--border); border-radius: 8px;
-    padding: .75rem 1rem; margin-bottom: .5rem; display: flex; align-items: flex-start; gap: 1rem; }
-  .req-info { flex: 1; }
-  .req-email { font-weight: 600; font-size: .9rem; }
-  .req-msg { color: var(--muted); font-size: .78rem; margin-top: .2rem; }
-  .req-date { color: var(--muted); font-size: .72rem; margin-top: .2rem; }
-  .req-actions { display: flex; gap: .4rem; flex-shrink: 0; }
-  .btn-approve { background: var(--green); color: #fff; border: none; padding: .3rem .7rem;
-    border-radius: 4px; cursor: pointer; font-size: .78rem; font-weight: 600; }
-  .btn-reject { background: var(--red); color: #fff; border: none; padding: .3rem .7rem;
-    border-radius: 4px; cursor: pointer; font-size: .78rem; font-weight: 600; }
-  .req-status { font-size: .72rem; padding: .15rem .45rem; border-radius: 10px; font-weight: 600; }
-  .req-status.approved { background: rgba(76,175,125,.15); color: var(--green); }
-  .req-status.rejected { background: rgba(224,85,85,.15); color: var(--red); }
-  .req-status.pending { background: rgba(224,154,85,.15); color: var(--orange); }
-</style>
-</head>
-<body>
-
-<h1>MCPSubstrates</h1>
-<p class="tagline">MCP servers across substrates &mdash; manage your namespaces and tokens</p>
-
-<div class="login-bar">
-  <button id="login-btn" onclick="login()">Login</button>
-  <span id="conn-status" class="status"></span>
-  <span id="token-display" style="font-size:.75rem;color:var(--muted);margin-left:auto;display:none">
-    <span id="admin-badge" style="display:none;background:var(--accent);color:#fff;font-size:.65rem;font-weight:700;padding:.15rem .5rem;border-radius:10px;margin-right:.5rem;letter-spacing:.04em">ADMIN</span>
-    Token: <code id="token-preview"></code>
-    <button onclick="copyToken()" style="background:var(--border);color:var(--text);border:none;padding:.2rem .4rem;border-radius:3px;cursor:pointer;font-size:.7rem;margin-left:.25rem">Copy</button>
-    <button onclick="logout()" style="background:var(--red);color:#fff;border:none;padding:.2rem .4rem;border-radius:3px;cursor:pointer;font-size:.7rem;margin-left:.25rem">Logout</button>
-  </span>
-</div>
-
-<div id="servers-container" class="servers">
-  <div class="empty">Click Login to authenticate and manage your servers.</div>
-</div>
-
-<div id="admin-panel" class="admin-panel" style="display:none">
-  <h2>&#9881; Admin Panel &mdash; Access Requests <span id="pending-badge" class="badge-count" style="display:none"></span></h2>
-  <div id="requests-container"><div class="empty">No access requests yet. When someone outside the allowlist tries to register, their request will appear here.</div></div>
-</div>
-
-<div id="flash" class="msg" style="display:none"></div>
-
-<script>
-const BASE = window.location.origin;
-const MCP_BASE = BASE;  // OAuth endpoints are at domain root
-const DASHBOARD_CLIENT_ID = 'mcpsubstrates-dashboard';
-const REDIRECT_URI = BASE + '/dashboard';
-let TOKEN = '';
-
-// --- PKCE helpers ---
-function generateCodeVerifier() {
-  const arr = new Uint8Array(32);
-  crypto.getRandomValues(arr);
-  return btoa(String.fromCharCode(...arr)).replace(/\+/g,'-').replace(/\//g,'_').replace(/=+$/,'');
-}
-async function generateCodeChallenge(verifier) {
-  const data = new TextEncoder().encode(verifier);
-  const hash = await crypto.subtle.digest('SHA-256', data);
-  return btoa(String.fromCharCode(...new Uint8Array(hash))).replace(/\+/g,'-').replace(/\//g,'_').replace(/=+$/,'');
-}
-
-// --- Dynamic client registration ---
-async function ensureClientRegistered() {
-  // Check if client exists
-  const r = await fetch(MCP_BASE + '/register', {
-    method: 'POST',
-    headers: { 'Content-Type': 'application/json' },
-    body: JSON.stringify({
-      client_name: 'MCPSubstrates Dashboard',
-      redirect_uris: [REDIRECT_URI],
-      grant_types: ['authorization_code', 'refresh_token'],
-      response_types: ['code'],
-      token_endpoint_auth_method: 'none',
-    }),
-  });
-  if (r.ok) {
-    const data = await r.json();
-    sessionStorage.setItem('dashboard_client_id', data.client_id);
-    if (data.client_secret) sessionStorage.setItem('dashboard_client_secret', data.client_secret);
-    return data.client_id;
-  }
-  // If registration fails (already exists?), use stored or default
-  return sessionStorage.getItem('dashboard_client_id') || DASHBOARD_CLIENT_ID;
-}
-
-// --- OAuth login flow ---
-async function login() {
-  const clientId = await ensureClientRegistered();
-  const verifier = generateCodeVerifier();
-  const challenge = await generateCodeChallenge(verifier);
-  sessionStorage.setItem('pkce_verifier', verifier);
-  sessionStorage.setItem('oauth_client_id', clientId);
-
-  const state = crypto.randomUUID();
-  sessionStorage.setItem('oauth_state', state);
-
-  const params = new URLSearchParams({
-    response_type: 'code',
-    client_id: clientId,
-    redirect_uri: REDIRECT_URI,
-    code_challenge: challenge,
-    code_challenge_method: 'S256',
-    state: state,
-  });
-  window.location.href = MCP_BASE + '/authorize?' + params.toString();
-}
-
-async function handleOAuthCallback() {
-  const params = new URLSearchParams(window.location.search);
-  const code = params.get('code');
-  const state = params.get('state');
-  if (!code) return false;
-
-  const savedState = sessionStorage.getItem('oauth_state');
-  if (state && savedState && state !== savedState) {
-    flash('OAuth state mismatch', false);
-    return false;
-  }
-
-  const verifier = sessionStorage.getItem('pkce_verifier');
-  const clientId = sessionStorage.getItem('oauth_client_id') || DASHBOARD_CLIENT_ID;
-
-  const body = new URLSearchParams({
-    grant_type: 'authorization_code',
-    code: code,
-    redirect_uri: REDIRECT_URI,
-    client_id: clientId,
-    code_verifier: verifier || '',
-  });
-
-  const r = await fetch(MCP_BASE + '/token', {
-    method: 'POST',
-    headers: { 'Content-Type': 'application/x-www-form-urlencoded' },
-    body: body.toString(),
-  });
-  if (r.ok) {
-    const data = await r.json();
-    TOKEN = data.access_token;
-    sessionStorage.setItem('access_token', TOKEN);
-    if (data.refresh_token) sessionStorage.setItem('refresh_token', data.refresh_token);
-    // Clean URL
-    window.history.replaceState({}, '', REDIRECT_URI);
-    return true;
-  }
-  const err = await r.json().catch(() => ({}));
-  flash('Token exchange failed: ' + (err.error_description || err.error || r.statusText), false);
-  return false;
-}
-
-function logout() {
-  TOKEN = '';
-  sessionStorage.removeItem('access_token');
-  sessionStorage.removeItem('refresh_token');
-  sessionStorage.removeItem('pkce_verifier');
-  sessionStorage.removeItem('oauth_state');
-  document.getElementById('conn-status').textContent = '';
-  document.getElementById('conn-status').className = 'status';
-  document.getElementById('token-display').style.display = 'none';
-  document.getElementById('login-btn').style.display = '';
-  document.getElementById('servers-container').innerHTML = '<div class="empty">Click Login to authenticate and manage your servers.</div>';
-}
-
-function copyToken() {
-  navigator.clipboard.writeText(TOKEN).then(() => flash('Token copied', true));
-}
-
-function flash(msg, ok) {
-  const el = document.getElementById('flash');
-  el.textContent = msg;
-  el.className = 'msg ' + (ok ? 'ok' : 'err');
-  el.style.display = 'block';
-  setTimeout(() => el.style.display = 'none', 3000);
-}
-
-async function api(method, path, body) {
-  const opts = { method, headers: { 'Authorization': 'Bearer ' + TOKEN, 'Content-Type': 'application/json' } };
-  if (body) opts.body = JSON.stringify(body);
-  const r = await fetch(BASE + path, opts);
-  const data = await r.json();
-  if (!r.ok) throw new Error(data.detail || r.statusText);
-  return data;
-}
-
-async function loadServers() {
-  if (!TOKEN) return;
-  try {
-    const [serversData, meData] = await Promise.all([
-      api('GET', '/servers'),
-      api('GET', '/me'),
-    ]);
-    document.getElementById('conn-status').textContent = 'Connected';
-    document.getElementById('conn-status').className = 'status ok';
-    document.getElementById('login-btn').style.display = 'none';
-    document.getElementById('token-display').style.display = '';
-    document.getElementById('token-preview').textContent = TOKEN.substring(0, 12) + '...';
-    // Show admin badge in top bar if user is admin
-    const adminBadge = document.getElementById('admin-badge');
-    if (adminBadge) adminBadge.style.display = meData.is_admin ? '' : 'none';
-    renderServers(serversData.servers);
-    if (meData.is_admin) loadAdminPanel();
-  } catch (e) {
-    document.getElementById('conn-status').textContent = 'Error: ' + e.message;
-    document.getElementById('conn-status').className = 'status';
-    flash(e.message, false);
-  }
-}
-
-async function loadAdminPanel() {
-  try {
-    const data = await api('GET', '/admin/requests');
-    const panel = document.getElementById('admin-panel');
-    panel.style.display = '';
-    const pending = data.requests.filter(r => r.status === 'pending');
-    const badge = document.getElementById('pending-badge');
-    if (pending.length > 0) {
-      badge.textContent = pending.length;
-      badge.style.display = '';
-    } else {
-      badge.style.display = 'none';
-    }
-    const c = document.getElementById('requests-container');
-    if (!data.requests.length) {
-      c.innerHTML = '<div class="empty">No access requests yet.</div>';
-      return;
-    }
-    c.innerHTML = data.requests.map(r => {
-      const date = r.created_at ? new Date(r.created_at).toLocaleDateString() : '';
-      const actions = r.status === 'pending'
-        ? '<div class="req-actions">' +
-            '<button class="btn-approve" onclick="approveRequest(' + r.id + ')">Approve</button>' +
-            '<button class="btn-reject" onclick="rejectRequest(' + r.id + ')">Reject</button>' +
-          '</div>'
-        : '<span class="req-status ' + r.status + '">' + r.status + '</span>';
-      return '<div class="req-card">' +
-        '<div class="req-info">' +
-          '<div class="req-email">' + r.email + '</div>' +
-          (r.message ? '<div class="req-msg">' + r.message + '</div>' : '') +
-          '<div class="req-date">' + date + '</div>' +
-        '</div>' +
-        actions +
-        '</div>';
-    }).join('');
-  } catch (e) {
-    // Not admin or error — hide panel silently
-  }
-}
-
-async function approveRequest(id) {
-  try {
-    const data = await api('POST', '/admin/requests/' + id + '/approve');
-    flash(data.email + ' approved', true);
-    loadAdminPanel();
-  } catch (e) { flash(e.message, false); }
-}
-
-async function rejectRequest(id) {
-  if (!confirm('Reject this request?')) return;
-  try {
-    const data = await api('POST', '/admin/requests/' + id + '/reject');
-    flash(data.email + ' rejected', true);
-    loadAdminPanel();
-  } catch (e) { flash(e.message, false); }
-}
-
-function renderServers(servers) {
-  const c = document.getElementById('servers-container');
-  if (!servers.length) { c.innerHTML = '<div class="empty">No servers available.</div>'; return; }
-  // Sort: enabled first, then alphabetical within each group
-  servers.sort((a, b) => {
-    if (a.enabled !== b.enabled) return a.enabled ? -1 : 1;
-    return a.display_name.localeCompare(b.display_name);
-  });
-  c.innerHTML = servers.map(s => {
-    const policyBadge = s.token_policy === 'user_provided'
-      ? '<span class="badge user">user-provided</span>'
-      : '<span class="badge shared">shared</span>';
-    let tokenSection = '';
-    if (s.token_policy === 'user_provided' && s.token_env_keys && s.token_env_keys.length) {
-      const rows = s.token_env_keys.map(k => {
-        const isSet = (s.tokens_set || []).includes(k);
-        const statusHtml = isSet
-          ? '<span class="token-status set">\\u2713</span>'
-          : '<span class="token-status missing">not set</span>';
-        return '<div class="token-row">' +
-          '<label>' + k + statusHtml + '</label>' +
-          '<input type="password" id="tok-' + s.name + '-' + k + '" placeholder="Enter token">' +
-          '<button class="set-btn" onclick="setToken(\\'' + s.name + '\\',\\'' + k + '\\')">Set</button>' +
-          '</div>';
-      }).join('');
-      tokenSection = '<div class="token-section">' + rows + '</div>';
-    }
-    // OAuth connect button for servers with oauth_provider
-    if (s.oauth_provider === 'google') {
-      const accounts = s.connected_accounts || [];
-      let accountsHtml = '';
-      if (accounts.length > 0) {
-        accountsHtml = '<div style="margin-bottom:.5rem">' +
-          accounts.map(a =>
-            '<div style="display:flex;align-items:center;gap:.5rem;margin-bottom:.25rem">' +
-              '<span style="color:var(--green);font-size:.8rem">\\u2713</span>' +
-              '<span style="font-size:.8rem;font-family:monospace;color:var(--text)">' + a + '</span>' +
-              (s.google_features ? googleFeatureButtons(a, s.google_features[a]) : '') +
-              '<button class="set-btn" style="background:var(--red);font-size:.7rem;padding:.15rem .4rem" ' +
-                'onclick="disconnectAccount(\\'' + s.name + '\\',\\'' + a + '\\')">Disconnect</button>' +
-            '</div>'
-          ).join('') +
-          '</div>';
-      }
-      const addBtn = '<button class="set-btn" style="background:#4285f4;padding:.35rem .8rem;font-size:.8rem" ' +
-        'onclick="connectGoogle(\\'' + s.name + '\\')">' +
-        (accounts.length > 0 ? 'Connect or reconnect a Google account' : 'Connect a Google account') +
-        '</button>';
-      tokenSection = '<div class="token-section">' + accountsHtml + addBtn + '</div>' + tokenSection;
-    }
-    // Disabled servers: collapsed card (just header + toggle, no details)
-    if (!s.enabled) {
-      return '<div class="server-card" style="opacity:.55">' +
-        '<div class="server-header" style="margin-bottom:0">' +
-          '<div><span class="server-name">' + s.display_name + '</span> ' + policyBadge +
-          ' <span class="tools-count">' + s.tools_count + ' tools</span></div>' +
-          '<label class="toggle"><input type="checkbox" ' +
-            'onchange="toggleServer(\\'' + s.name + '\\', this.checked)"><span class="slider"></span></label>' +
-        '</div>' +
-        '</div>';
-    }
-    return '<div class="server-card">' +
-      '<div class="server-header">' +
-        '<div><span class="server-name">' + s.display_name + '</span> ' + policyBadge +
-        ' <span class="tools-count">' + s.tools_count + ' tools</span></div>' +
-        '<label class="toggle"><input type="checkbox" checked' +
-          ' onchange="toggleServer(\\'' + s.name + '\\', this.checked)"><span class="slider"></span></label>' +
-      '</div>' +
-      '<div class="server-desc">' + (s.description || '') + '</div>' +
-      tokenSection +
-      '</div>';
-  }).join('');
-}
-
-async function toggleServer(name, on) {
-  try {
-    await api('POST', '/servers/' + name + '/' + (on ? 'enable' : 'disable'));
-    flash(name + ' ' + (on ? 'enabled' : 'disabled'), true);
-  } catch (e) { flash(e.message, false); }
-}
-
-function googleFeatureButtons(account, connected) {
-  const granted = new Set(connected || []);
-  return Object.entries({ calendar_read: 'Calendar read', calendar_owned_write: 'Calendar event creation', photos_picker: 'Photos Picker' })
-    .map(([feature, label]) => granted.has(feature)
-      ? '<span class="token-status set">' + label + ' connected</span>'
-      : '<button type="button" class="set-btn" data-google-feature="' + feature +
-        '" data-google-account="' + encodeURIComponent(account) + '">Connect ' + label + '</button>')
-    .join('');
-}
-
-document.addEventListener('click', async event => {
-  const button = event.target.closest?.('button[data-google-feature]');
-  if (!button) return;
-  button.disabled = true;
-  try {
-    const result = await api('POST', '/servers/iris/oauth/start', {
-      feature: button.dataset.googleFeature,
-      account: decodeURIComponent(button.dataset.googleAccount)
-    });
-    window.location.href = result.authorization_url;
-  } catch (error) {
-    flash(error.message, false);
-    button.disabled = false;
-  }
-});
-
-function connectGoogle(serverName) {
-  if (!TOKEN) { flash('Please log in first', false); return; }
-  // Redirect to the Google OAuth start endpoint, passing our bearer token as a query param
-  window.location.href = BASE + '/servers/' + serverName + '/oauth/start?token=' + encodeURIComponent(TOKEN);
-}
-
-async function disconnectAccount(server, account) {
-  if (!confirm('Disconnect ' + account + ' from ' + server + '?')) return;
-  try {
-    await api('DELETE', '/servers/' + server + '/token?account=' + encodeURIComponent(account));
-    flash(account + ' disconnected', true);
-    loadServers();
-  } catch (e) { flash(e.message, false); }
-}
-
-async function setToken(server, key) {
-  const input = document.getElementById('tok-' + server + '-' + key);
-  const val = input.value.trim();
-  if (!val) { flash('Token value is empty', false); return; }
-  try {
-    await api('POST', '/servers/' + server + '/token', { env_key: key, env_value: val });
-    input.value = '';
-    flash(key + ' set for ' + server, true);
-    loadServers();  // refresh status
-  } catch (e) { flash(e.message, false); }
-}
-
-// --- Auto-load on page visit ---
-(async function init() {
-  // Check for Google OAuth result flash
-  const params = new URLSearchParams(window.location.search);
-  if (params.get('oauth_success')) {
-    const email = params.get('google_email');
-    window.history.replaceState({}, '', REDIRECT_URI);
-    setTimeout(() => flash('Google account updated' + (email ? ': ' + email : '') + '!', true), 500);
-  }
-  if (params.get('oauth_error')) {
-    const err = params.get('oauth_error');
-    window.history.replaceState({}, '', REDIRECT_URI);
-    setTimeout(() => flash('Google OAuth error: ' + err, false), 500);
-  }
-  // Check for MCPSubstrates OAuth callback (code in URL)
-  if (window.location.search.includes('code=')) {
-    const ok = await handleOAuthCallback();
-    if (ok) { await loadServers(); return; }
-  }
-  // Check for saved token
-  const saved = sessionStorage.getItem('access_token');
-  if (saved) {
-    TOKEN = saved;
-    try { await loadServers(); } catch (e) {
-      // Token expired — clear and show login
-      logout();
-    }
-  }
-})();
-</script>
-</body>
-</html>"""
+STATIC_DIR = Path(__file__).with_name("static")
 
 # Create FastAPI app
 app = FastAPI(
@@ -572,6 +81,17 @@ app.include_router(google_oauth_router)
 
 # Login / register routes (user identity gate for OAuth authorize flow)
 app.include_router(login_router)
+
+# Iris Drive Picker: config and short-lived drive.file credentials for the dashboard
+app.include_router(iris_picker_router)
+
+
+@app.middleware("http")
+async def no_store_auth_pages(request: Request, call_next):
+    response = await call_next(request)
+    if request.url.path in {"/login", "/request-access"}:
+        response.headers["Cache-Control"] = "no-store"
+    return response
 
 # CORS middleware
 ALLOWED_ORIGINS = os.getenv("ALLOWED_ORIGINS", "https://claude.ai").split(",")
@@ -915,7 +435,24 @@ async def reject_access_request(
 @app.get("/dashboard", response_class=HTMLResponse)
 async def dashboard():
     """Web dashboard for server/namespace management."""
-    return DASHBOARD_HTML
+    return FileResponse(STATIC_DIR / "dashboard.html", media_type="text/html",
+                        headers={"Cache-Control": "no-store"})
+
+
+_DASHBOARD_ASSETS = {
+    "iris-drive-picker.js": "text/javascript",
+    "shell-theme.css": "text/css",
+    "shell-theme.js": "text/javascript",
+}
+
+
+@app.get("/assets/{name}", include_in_schema=False)
+async def dashboard_asset(name: str):
+    """Dashboard scripts and theme. Site and brand assets are served by Caddy from the site repo."""
+    media_type = _DASHBOARD_ASSETS.get(name)
+    if media_type is None:
+        raise HTTPException(status_code=404, detail="Not found")
+    return FileResponse(STATIC_DIR / name, media_type=media_type, headers={"Cache-Control": "no-cache"})
 
 
 @app.post("/sse")

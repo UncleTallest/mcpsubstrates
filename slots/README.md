@@ -1,5 +1,10 @@
 # slots/: the containers running beside the hub (captured 2026-12-09)
 
+> **Superseded on this branch (12-09, second commit):** the hub now serves the dashboard and its assets from
+> `app/static/`, the Picker endpoints from `app/iris_picker.py`, and the themed sign-in pages straight from
+> `app/login.py`. One hub container can replace `iris-limited-opt-in`, `account-appearance`, `site-auth` and
+> `website-theme` once deployed. Keep this folder until that deploy has run clean, then delete it.
+
 This folder records, file for file, the extra application containers that were serving MCPSubstrates when the
 `iris-limited-opt-in` branch was cut. Codex built them 12-07 to 12-09 as layered images and never committed them.
 The capture comes from the live images (pulled out of the VM) and the build folders. It is a record to work from,
