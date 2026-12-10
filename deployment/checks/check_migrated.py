@@ -9,7 +9,7 @@ from app.database import SessionLocal, User
 from app.google_grants import find_google_token, refresh_token_value, verified_scopes
 from app.google_scopes import FEATURE_SCOPES, granted_scopes
 from app.limited_drive import ALLOWED_OFFLINE_SCOPES, NARROW_SCOPES
-from picker_app import PickerRequest, picker_token
+from app.iris_picker import PickerRequest, picker_token
 
 ACCOUNT = os.environ["CHECK_ACCOUNT"]
 FEATURES = set(filter(None, os.environ.get("CHECK_FEATURES", "").split(",")))

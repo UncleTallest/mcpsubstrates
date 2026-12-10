@@ -134,4 +134,5 @@ class Consent(unittest.IsolatedAsyncioTestCase):
         self.assertTrue(limited_scopes(BROAD_GRANT) <= ALLOWED_OFFLINE_SCOPES)
 
 
-unittest.main()
+if __name__ == "__main__":
+    unittest.main()
