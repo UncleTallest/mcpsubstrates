@@ -27,7 +27,13 @@ def limited_scopes(previous, feature=None):
     return NARROW_SCOPES | (previous & OPTIONAL_SCOPES) | FEATURE_SCOPES.get(feature, frozenset())
 
 def opt_in_allowed(user):
-    return os.environ.get("IRIS_LIMITED_OPT_IN_ADMIN_ONLY", "1") == "0" or user.is_admin
+    """Who may switch their own accounts to limited Drive access (and use the opt-in dashboard controls).
+
+    Admins, and anyone allowed to keep full Drive (IRIS_BROAD_DRIVE_USERS): if you may keep it, you may give it up
+    (12-10, so Tam's household can switch its own accounts). Everyone else connects limited from the start.
+    """
+    return (os.environ.get("IRIS_LIMITED_OPT_IN_ADMIN_ONLY", "1") == "0" or bool(user.is_admin)
+            or broad_drive_allowed(user))
 
 
 def broad_drive_allowed(user):
